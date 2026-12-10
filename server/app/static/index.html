@@ -71,15 +71,32 @@
       background: linear-gradient(135deg, #16202d, #233348); overflow: hidden;
     }
     .card-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
-    .card-cover .badge {
-      position: absolute; left: 8px; bottom: 8px;
-      backdrop-filter: blur(6px);
-      box-shadow: 0 2px 6px rgba(0,0,0,0.5);
+    .card-cover .status-dot {
+      position: absolute; left: 9px; bottom: 9px;
+      width: 12px; height: 12px; border-radius: 50%;
+      border: 2px solid rgba(10, 14, 20, 0.92);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
     }
-    .badge.released { background: rgba(20, 48, 38, 0.88); color: var(--green); border: 1px solid rgba(56,211,159,0.45); }
-    .badge.in_progress { background: rgba(48, 38, 16, 0.88); color: var(--amber); border: 1px solid rgba(245,185,66,0.45); }
-    .card-body { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
-    .card-title { font-weight: 700; font-size: 15px; line-height: 1.3; margin-top: 2px; }
+    .card-cover .status-dot.released { background: var(--green); }
+    .card-cover .status-dot.in_progress { background: var(--amber); }
+    .card-body { padding: 11px 13px 13px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+    .card-title-wrap {
+      width: 100%; overflow: hidden; white-space: nowrap;
+    }
+    .card-title-inner {
+      display: inline-block; font-weight: 700; font-size: 15px; line-height: 1.3; white-space: nowrap;
+    }
+    @keyframes sh-card-pingpong {
+      0%, 15% { transform: translateX(0); }
+      45%, 65% { transform: translateX(var(--sh-scroll, 0px)); }
+      95%, 100% { transform: translateX(0); }
+    }
+    .card-title-inner.marquee {
+      animation: sh-card-pingpong 7s ease-in-out infinite;
+    }
+    .card:hover .card-title-inner.marquee {
+      animation-play-state: paused;
+    }
     .meta { font-size: 13px; color: var(--muted); }
     .badge {
       display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
@@ -88,8 +105,9 @@
     .badge.released { background: rgba(56,211,159,0.16); color: var(--green); }
     .badge.in_progress { background: rgba(245,185,66,0.16); color: var(--amber); }
     .badge.market { background: rgba(78,161,255,0.16); color: var(--accent); }
-    .links { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; padding-top: 6px; }
+    .links { display: flex; gap: 8px; margin-top: auto; padding-top: 6px; }
     a.link-btn {
+      flex: 1; text-align: center;
       text-decoration: none; font-size: 13px; font-weight: 600; padding: 6px 10px;
       border-radius: 8px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
     }
@@ -284,10 +302,10 @@
         <div class="card">
           <div class="card-cover">
             ${imgSrc ? `<img src="${imgSrc}" onerror="this.style.display='none'" alt="" />` : ''}
-            <span class="badge ${v.status}">${isReleased ? 'Вышла' : 'В разработке'}</span>
+            <span class="status-dot ${v.status}" title="${isReleased ? 'Вышла' : 'В разработке'}"></span>
           </div>
           <div class="card-body">
-            <div class="card-title">${v.game_name}</div>
+            <div class="card-title-wrap"><span class="card-title-inner" title="${v.game_name}">${v.game_name}</span></div>
             <div class="meta">Студия: ${v.studio_name}</div>
             <div class="links">
               ${v.download_url ? `<a class="link-btn ${isReleased ? 'primary' : ''}" href="${v.download_url}" target="_blank">${btnLabel}</a>` : ''}
@@ -297,6 +315,16 @@
         </div>
       `;
       }).join('');
+
+      grid.querySelectorAll('.card-title-wrap').forEach(wrap => {
+        const inner = wrap.querySelector('.card-title-inner');
+        if (!inner) return;
+        const diff = inner.scrollWidth - wrap.clientWidth;
+        if (diff > 2) {
+          inner.style.setProperty('--sh-scroll', `-${diff + 8}px`);
+          inner.classList.add('marquee');
+        }
+      });
     }
 
     $('voSearch').addEventListener('input', loadVoiceovers);
