@@ -60,15 +60,19 @@
     }
     .btn.secondary { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
     .grid {
-      display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px;
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px;
     }
     .card {
       background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
       overflow: hidden; display: flex; flex-direction: column;
     }
-    .card img { width: 100%; height: 132px; object-fit: cover; background: #0a0e14; }
-    .card-body { padding: 14px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
-    .card-title { font-weight: 700; font-size: 16px; }
+    .card-cover {
+      position: relative; width: 100%; aspect-ratio: 460 / 215;
+      background: linear-gradient(135deg, #16202d, #233348); overflow: hidden;
+    }
+    .card-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .card-body { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+    .card-title { font-weight: 700; font-size: 15px; line-height: 1.3; margin-top: 2px; }
     .meta { font-size: 13px; color: var(--muted); }
     .badge {
       display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
@@ -151,8 +155,10 @@
 
     <section id="tab-studios" class="panel">
       <div class="toolbar">
-        <button class="btn" id="seedGvBtn">Загрузить каталог GamesVoice</button>
-        <span class="meta" id="seedStatus"></span>
+        <input id="newStudioName" type="text" placeholder="Название новой студии" style="min-width:190px;" />
+        <input id="newStudioTg" type="text" placeholder="Telegram-канал (без @)" style="min-width:180px;" />
+        <input id="newStudioSite" type="text" placeholder="Сайт или группа VK" style="flex:1; min-width:200px;" />
+        <button class="btn" id="addStudioBtn">Добавить студию</button>
       </div>
       <div class="price-box" id="studiosList" style="margin-top:0;">Загрузка студий…</div>
     </section>
@@ -192,6 +198,7 @@
       const res = await fetch('/api/studios');
       const studios = await res.json();
       const sel = $('voStudio');
+      sel.innerHTML = '<option value="">Все студии</option>';
       studios.forEach(s => {
         const opt = document.createElement('option');
         opt.value = s.id;
@@ -200,41 +207,52 @@
       });
 
       const listEl = $('studiosList');
-      listEl.innerHTML = studios.map(s => {
-        const tg = s.telegram_channel
-          ? `<a class="link-btn" href="https://t.me/${s.telegram_channel.replace(/^@/, '')}" target="_blank">@${s.telegram_channel.replace(/^@/, '')}</a>`
-          : '<span class="meta">Telegram-канал не задан</span>';
-        const site = s.website_url
-          ? `<a class="link-btn" href="${s.website_url}" target="_blank">Сайт / VK</a>`
-          : '';
-        return `
-          <div class="offer-row">
-            <div>
-              <div style="font-weight:700;">${s.name}</div>
-              <div class="meta">${s.telegram_channel ? 'Отслеживается автоматически' : 'В белом списке'}</div>
-            </div>
-            <div style="display:flex; gap:8px; align-items:center;">
-              ${tg}
-              ${site}
-            </div>
+      listEl.innerHTML = studios.map(s => `
+        <div class="offer-row" style="gap:12px;">
+          <div style="min-width:170px;">
+            <div style="font-weight:700;">${s.name}</div>
+            <div class="meta">${s.telegram_channel ? 'Отслеживается Telegram' : 'Нужен канал или сайт'}</div>
           </div>
-        `;
-      }).join('');
+          <div style="display:flex; flex-wrap:wrap; gap:8px; flex:1; justify-content:flex-end; align-items:center;">
+            <input type="text" id="tg-${s.id}" value="${s.telegram_channel || ''}" placeholder="Telegram (напр. gamesvoiceru)" style="width:185px; padding:6px 9px; font-size:13px;" />
+            <input type="text" id="site-${s.id}" value="${s.website_url || ''}" placeholder="Сайт или VK" style="width:230px; padding:6px 9px; font-size:13px;" />
+            <button class="btn secondary" onclick="saveStudio(${s.id}, this)" style="padding:6px 12px; font-size:13px;">Сохранить</button>
+          </div>
+        </div>
+      `).join('');
     }
 
-    $('seedGvBtn').addEventListener('click', async () => {
-      $('seedGvBtn').disabled = true;
-      $('seedStatus').textContent = 'Загружаем проекты GamesVoice и привязываем к Steam…';
-      try {
-        const res = await fetch('/api/tasks/seed-gamesvoice', { method: 'POST' });
-        const d = await res.json();
-        $('seedStatus').textContent = `Готово: добавлено/обновлено ${d.added} из ${d.total}`;
-        await loadVoiceovers();
-      } catch (e) {
-        $('seedStatus').textContent = 'Ошибка загрузки каталога.';
-      } finally {
-        $('seedGvBtn').disabled = false;
-      }
+    async function saveStudio(id, btn) {
+      btn.disabled = true;
+      btn.textContent = '…';
+      await fetch('/api/studios/' + id, {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          telegram_channel: $('tg-' + id).value.trim(),
+          website_url: $('site-' + id).value.trim()
+        })
+      });
+      btn.textContent = 'Готово';
+      setTimeout(() => { btn.textContent = 'Сохранить'; btn.disabled = false; }, 1200);
+    }
+
+    $('addStudioBtn').addEventListener('click', async () => {
+      const name = $('newStudioName').value.trim();
+      if (!name) return;
+      await fetch('/api/studios', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          name,
+          telegram_channel: $('newStudioTg').value.trim().replace(/^@/, ''),
+          website_url: $('newStudioSite').value.trim()
+        })
+      });
+      $('newStudioName').value = '';
+      $('newStudioTg').value = '';
+      $('newStudioSite').value = '';
+      await loadStudios();
     });
 
     async function loadVoiceovers() {
@@ -249,20 +267,27 @@
         grid.innerHTML = '<div class="empty" style="grid-column:1/-1;">Пока каталог пуст — добавим сюда твои студии и озвучки, как только соберём список студий.</div>';
         return;
       }
-      grid.innerHTML = items.map(v => `
+      grid.innerHTML = items.map(v => {
+        const isReleased = v.status === 'released';
+        const btnLabel = isReleased ? 'Скачать' : 'Открыть';
+        return `
         <div class="card">
-          <img src="https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${v.steam_appid}/header.jpg" alt="" />
+          <div class="card-cover">
+            <img src="https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${v.steam_appid}/header.jpg"
+                 onerror="this.style.display='none'" alt="" />
+          </div>
           <div class="card-body">
-            <span class="badge ${v.status}">${v.status === 'released' ? 'Живая озвучка вышла' : 'В разработке'}</span>
+            <span class="badge ${v.status}">${isReleased ? 'Живая озвучка вышла' : 'В разработке'}</span>
             <div class="card-title">${v.game_name}</div>
             <div class="meta">Студия: ${v.studio_name}</div>
             <div class="links">
-              ${v.download_url ? `<a class="link-btn primary" href="${v.download_url}" target="_blank">Скачать</a>` : ''}
+              ${v.download_url ? `<a class="link-btn ${isReleased ? 'primary' : ''}" href="${v.download_url}" target="_blank">${btnLabel}</a>` : ''}
               <a class="link-btn" href="https://store.steampowered.com/app/${v.steam_appid}/" target="_blank">Steam</a>
             </div>
           </div>
         </div>
-      `).join('');
+      `;
+      }).join('');
     }
 
     $('voSearch').addEventListener('input', loadVoiceovers);

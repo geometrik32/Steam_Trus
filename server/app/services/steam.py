@@ -1,6 +1,29 @@
+import re
 from typing import Any
 
 from .http_client import make_client
+
+
+def _clean_title(s: str) -> str:
+    return re.sub(r"[^a-z0-9а-яё]+", " ", s.lower()).strip()
+
+
+def pick_best_steam_match(query: str, items: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if not items:
+        return None
+    target = _clean_title(query)
+    for it in items:
+        if _clean_title(it.get("name", "")) == target:
+            return it
+    target_tokens = set(target.split())
+    best = min(
+        items,
+        key=lambda it: (
+            0 if target_tokens.issubset(set(_clean_title(it.get("name", "")).split())) else 1,
+            abs(len(_clean_title(it.get("name", ""))) - len(target)),
+        ),
+    )
+    return best
 
 
 async def get_steam_app_kz(appid: int) -> dict[str, Any] | None:

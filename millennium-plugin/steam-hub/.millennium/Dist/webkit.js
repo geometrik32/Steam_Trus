@@ -94,6 +94,17 @@
         background: linear-gradient(-60deg, #417a9b 5%, #67c1f5 95%);
         color: #ffffff !important;
       }
+      .sh-steam-btn.primary {
+        padding: 0 15px;
+        color: #ffffff !important;
+        background: linear-gradient(90deg, #06bfff 0%, #2d73ff 100%);
+        transition: filter 0.15s ease, opacity 0.15s ease;
+      }
+      .sh-steam-btn.primary:hover {
+        background: linear-gradient(90deg, #06bfff 0%, #2d73ff 100%);
+        filter: brightness(1.12);
+        color: #ffffff !important;
+      }
       .sh-steam-btn.green {
         color: #d2efa9 !important;
         background: linear-gradient(to right, #75b022 5%, #588a1b 95%);
@@ -175,11 +186,34 @@
         animation-play-state: paused;
       }
       .sh-offer-row:last-child { border-bottom: none; }
+      .sh-price-action {
+        display: inline-flex;
+        align-items: center;
+        background: #000000;
+        padding: 2px;
+        border-radius: 2px;
+        gap: 2px;
+        flex-shrink: 0;
+      }
       .sh-offer-price {
-        font-weight: 700;
-        color: #beee11;
-        font-size: 14px;
+        display: inline-block;
+        height: 30px;
+        line-height: 30px;
+        padding: 0 10px;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+        background: #000000;
+        color: #c6d4df;
+        font-size: 13px;
+        font-weight: 500;
         white-space: nowrap;
+        box-sizing: border-box;
+      }
+      .sh-price-action .sh-steam-btn.green {
+        height: 30px;
+        line-height: 30px;
+        padding: 0 14px;
+        border-radius: 2px;
       }
       .sh-market-brand {
         display: inline-flex;
@@ -328,7 +362,7 @@
           <div class="sh-sub">Студия: ${studios}</div>
         </div>
         <div>
-          ${primary.download_url ? `<a class="sh-steam-btn green" href="${primary.download_url}" target="_blank">Скачать озвучку</a>` : ''}
+          ${primary.download_url ? `<a class="sh-steam-btn ${isReleased ? 'green' : ''}" href="${primary.download_url}" target="_blank">${isReleased ? 'Скачать озвучку' : 'Открыть'}</a>` : ''}
         </div>
       </div>
     `;
@@ -389,7 +423,7 @@
           <div class="sh-sub">Ключи и подарки (Plati.Market · GGSEL) и минимум цены Steam</div>
         </div>
         <div style="display:flex; gap:8px; align-items:center;">
-          <button class="sh-steam-btn" id="sh-check-prices-btn">Проверить</button>
+          <button class="sh-steam-btn primary" id="sh-check-prices-btn">Проверить</button>
           <a class="sh-steam-btn" href="https://steamdb.info/app/${appid}/" target="_blank">SteamDB</a>
         </div>
       </div>
@@ -422,7 +456,7 @@
                   <span class="sh-sub" style="margin-right:6px;">${o.kind}</span>
                   <div class="sh-offer-title-wrap"><span class="sh-offer-title-inner">${o.title}</span></div>
                 </div>
-                <div style="display:flex; align-items:center; gap:10px;">
+                <div class="sh-price-action">
                   <span class="sh-offer-price">${o.price_rub.toLocaleString('ru-RU')} ₽</span>
                   <a class="sh-steam-btn green" href="${o.url}" target="_blank">Открыть</a>
                 </div>
@@ -436,6 +470,16 @@
           </div>
           <div class="sh-offers">${offersHtml}</div>
         `;
+
+        const priceEls = Array.from(resultEl.querySelectorAll('.sh-offer-price'));
+        if (priceEls.length) {
+          const maxPriceWidth = Math.ceil(Math.max(...priceEls.map((el) => el.getBoundingClientRect().width)));
+          if (maxPriceWidth > 0) {
+            priceEls.forEach((el) => {
+              el.style.width = maxPriceWidth + 'px';
+            });
+          }
+        }
 
         resultEl.querySelectorAll('.sh-offer-title-wrap').forEach((wrap) => {
           const inner = wrap.querySelector('.sh-offer-title-inner');

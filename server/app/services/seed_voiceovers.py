@@ -3,7 +3,7 @@ from typing import Any
 
 from ..db import get_conn, utc_now_iso
 from .http_client import make_client
-from .steam import search_steam_games
+from .steam import pick_best_steam_match, search_steam_games
 
 GAMESVOICE_API = "https://api.gamesvoice.ru/api/products"
 
@@ -19,6 +19,8 @@ async def seed_from_gamesvoice() -> dict[str, Any]:
         if not row:
             return {"added": 0, "skipped": len(items), "error": "Студия GamesVoice не найдена в базе"}
         studio_id = int(row["id"])
+        # Очищаем старые записи перед пересборкой, чтобы убрать неточные совпадения
+        conn.execute("DELETE FROM voiceovers WHERE studio_id = ?", (studio_id,))
 
     added = 0
     skipped = 0
@@ -29,15 +31,21 @@ async def seed_from_gamesvoice() -> dict[str, Any]:
             skipped += 1
             continue
 
-        status = "in_progress" if item.get("is_develop") else "released"
-        download_url = f"https://www.gamesvoice.ru/{alias}" if alias else "https://www.gamesvoice.ru/"
+        is_dev = bool(item.get("is_develop"))
+        status = "in_progress" if is_dev else "released"
+        # У проектов в разработке на сайте GamesVoice нет отдельной страницы по alias (возвращает 404)
+        download_url = (
+            "https://www.gamesvoice.ru/"
+            if (is_dev or not alias)
+            else f"https://www.gamesvoice.ru/{alias}"
+        )
 
         try:
-            matches = await search_steam_games(title, limit=1)
-            if not matches:
+            matches = await search_steam_games(title, limit=8)
+            game = pick_best_steam_match(title, matches)
+            if not game:
                 skipped += 1
                 continue
-            game = matches[0]
             with get_conn() as conn:
                 conn.execute(
                     """

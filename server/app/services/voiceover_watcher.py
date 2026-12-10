@@ -6,7 +6,7 @@ from typing import Any
 from ..config import settings
 from ..db import get_conn, utc_now_iso
 from .http_client import make_client
-from .steam import search_steam_games
+from .steam import pick_best_steam_match, search_steam_games
 
 POST_BLOCK_RE = re.compile(
     r'data-post="[^/]+/(\d+)".*?<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>',
@@ -163,10 +163,10 @@ async def check_studio_news() -> dict[str, Any]:
                 if not game_name or ev_type not in ("started", "released"):
                     continue
 
-                steam_matches = await search_steam_games(game_name, limit=1)
-                if not steam_matches:
+                steam_matches = await search_steam_games(game_name, limit=6)
+                game = pick_best_steam_match(game_name, steam_matches)
+                if not game:
                     continue
-                game = steam_matches[0]
                 status = "released" if ev_type == "released" else "in_progress"
                 dl_url = str(ev.get("download_url") or "").strip()
 

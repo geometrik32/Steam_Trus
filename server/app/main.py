@@ -62,6 +62,11 @@ class StudioCreate(BaseModel):
     telegram_channel: str = ""
 
 
+class StudioUpdate(BaseModel):
+    website_url: str | None = None
+    telegram_channel: str | None = None
+
+
 class VoiceoverUpsert(BaseModel):
     steam_appid: int = Field(..., gt=0)
     game_name: str = Field(..., min_length=1, max_length=200)
@@ -121,6 +126,30 @@ async def create_studio(payload: StudioCreate):
         row = conn.execute(
             "SELECT id, name, website_url, telegram_channel, active FROM studios WHERE id = ?",
             (cur.lastrowid,),
+        ).fetchone()
+    return dict(row)
+
+
+@app.patch("/api/studios/{studio_id}")
+async def update_studio(studio_id: int, payload: StudioUpdate):
+    with get_conn() as conn:
+        existing = conn.execute("SELECT id FROM studios WHERE id = ?", (studio_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Студия не найдена")
+        if payload.website_url is not None:
+            conn.execute(
+                "UPDATE studios SET website_url = ? WHERE id = ?",
+                (payload.website_url.strip(), studio_id),
+            )
+        if payload.telegram_channel is not None:
+            tg = payload.telegram_channel.strip().lstrip("@")
+            conn.execute(
+                "UPDATE studios SET telegram_channel = ? WHERE id = ?",
+                (tg, studio_id),
+            )
+        row = conn.execute(
+            "SELECT id, name, website_url, telegram_channel, active FROM studios WHERE id = ?",
+            (studio_id,),
         ).fetchone()
     return dict(row)
 
