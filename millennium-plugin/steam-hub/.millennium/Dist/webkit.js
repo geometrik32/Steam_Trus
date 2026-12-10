@@ -4,7 +4,7 @@
   if (window.__steamHubLoaded) return;
   window.__steamHubLoaded = true;
 
-  const DEFAULT_SERVER_URL = 'http://127.0.0.1:8080';
+  const DEFAULT_SERVER_URL = 'http://192.168.3.27:8095';
   const STORAGE_SERVER_KEY = 'steam_hub_server_url';
   const STORAGE_RATE_KEY = 'steam_hub_rate_cache';
   const RATE_CACHE_TTL_MS = 60 * 60 * 1000; // 1 час
