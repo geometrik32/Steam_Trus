@@ -1,0 +1,20 @@
+name: steam-hub
+
+services:
+  steam-hub:
+    image: ghcr.io/geometrik32/steam_trus:latest
+    restart: unless-stopped
+    env_file: .env
+    mem_limit: 192m
+    ports:
+      - "8095:8080"
+    volumes:
+      - ./data:/app/data
+    networks:
+      - default
+      - vpn
+
+networks:
+  vpn:
+    external: true
+    name: orel-vpn_default

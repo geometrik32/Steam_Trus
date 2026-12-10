@@ -1,0 +1,298 @@
+import asyncio
+import html
+import re
+from typing import Any
+
+from ..config import settings
+from ..db import get_conn
+from .cbr import convert_kzt_to_rub, get_kzt_to_rub_rate
+from .http_client import make_client
+from .itad import get_kz_historical_low
+from .markets import search_all_markets
+from .steam import get_steam_app_kz, search_steam_games
+from .voiceover_watcher import check_studio_news
+from .wishlist import check_wishlist_records
+
+APPID_URL_RE = re.compile(r"store\.steampowered\.com/app/(\d+)")
+WEEKLY_INTERVAL_SECONDS = 7 * 24 * 60 * 60
+
+
+async def send_telegram_message(
+    chat_id: str,
+    text: str,
+    photo_url: str | None = None,
+    reply_markup: dict[str, Any] | None = None,
+) -> None:
+    if not settings.telegram_bot_token or not chat_id:
+        return
+    base = f"https://api.telegram.org/bot{settings.telegram_bot_token}"
+    async with make_client(use_proxy=True, timeout=15.0) as client:
+        if photo_url and len(text) <= 1024:
+            payload: dict[str, Any] = {
+                "chat_id": chat_id,
+                "photo": photo_url,
+                "caption": text,
+                "parse_mode": "HTML",
+            }
+            if reply_markup:
+                payload["reply_markup"] = reply_markup
+            resp = await client.post(f"{base}/sendPhoto", json=payload)
+            if resp.status_code == 200:
+                return
+        msg_payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        if reply_markup:
+            msg_payload["reply_markup"] = reply_markup
+        resp = await client.post(f"{base}/sendMessage", json=msg_payload)
+        resp.raise_for_status()
+
+
+async def answer_callback_query(callback_id: str) -> None:
+    if not settings.telegram_bot_token or not callback_id:
+        return
+    base = f"https://api.telegram.org/bot{settings.telegram_bot_token}"
+    async with make_client(use_proxy=True, timeout=10.0) as client:
+        await client.post(f"{base}/answerCallbackQuery", json={"callback_query_id": callback_id})
+
+
+async def build_game_summary(appid: int) -> tuple[str, str | None]:
+    steam_info, rate_info = await asyncio.gather(
+        get_steam_app_kz(appid),
+        get_kzt_to_rub_rate(),
+    )
+    if not steam_info:
+        return "Не удалось найти эту игру в Steam (KZ).", None
+
+    itad_low, markets = await asyncio.gather(
+        get_kz_historical_low(appid, initial_kzt=steam_info.get("initial_kzt")),
+        search_all_markets(steam_info["name"], per_market_limit=3),
+    )
+
+    with get_conn() as conn:
+        vo_rows = conn.execute(
+            """
+            SELECT v.status, v.download_url, s.name AS studio_name
+            FROM voiceovers v
+            JOIN studios s ON s.id = v.studio_id
+            WHERE v.steam_appid = ?
+            """,
+            (appid,),
+        ).fetchall()
+
+    eff = rate_info["effective_rate"]
+    name = html.escape(steam_info["name"])
+    lines = [f"<b>{name}</b>", ""]
+
+    if vo_rows:
+        for v in vo_rows:
+            st_label = "Вышла" if v["status"] == "released" else "В разработке"
+            dl = f' — <a href="{html.escape(v["download_url"])}">скачать</a>' if v["download_url"] else ""
+            lines.append(f"🎙 Озвучка ({st_label}): {html.escape(v['studio_name'])}{dl}")
+    else:
+        lines.append("🎙 Живая озвучка: пока нет в базе")
+
+    if steam_info["final_kzt"] is not None:
+        rub = convert_kzt_to_rub(steam_info["final_kzt"], eff)
+        kzt_int = int(round(steam_info["final_kzt"]))
+        disc = f" · <code>-{steam_info['discount_percent']}%</code>" if steam_info["discount_percent"] else ""
+        lines.append(f"💰 Steam (KZ): <b>{rub} ₽</b> ({kzt_int:,} ₸){disc}".replace(",", " "))
+    else:
+        lines.append(f"💰 Steam (KZ): {html.escape(steam_info['final_formatted'])}")
+
+    if itad_low.get("available") and itad_low.get("low_kzt") is not None:
+        low_rub = convert_kzt_to_rub(float(itad_low["low_kzt"]), eff)
+        lines.append(
+            f"📉 Минимум SteamDB (KZ): <b>{low_rub} ₽</b> ({itad_low['low_kzt']:,} ₸, макс. <code>-{itad_low['cut_percent']}%</code>)".replace(",", " ")
+        )
+    elif itad_low.get("note"):
+        lines.append(f"📉 Минимум SteamDB (KZ): {html.escape(itad_low['note'])}")
+
+    offers = markets.get("offers") or []
+    if offers:
+        lines.append("\n🛒 <b>Лучшие ключи и подарки:</b>")
+        for o in offers[:4]:
+            title = html.escape(o["title"][:55])
+            lines.append(
+                f"• <b>{o['market']}</b> — <b>{o['price_rub']} ₽</b> ({o['kind']}) · <a href=\"{html.escape(o['url'])}\">{title}</a>"
+            )
+    else:
+        lines.append("\n🛒 На Plati.Market / GGSEL подходящих ключей не найдено.")
+
+    lines.append(
+        f'\n<a href="{steam_info["store_url"]}">Steam</a> · <a href="{steam_info["steamdb_url"]}">SteamDB</a>'
+    )
+    return "\n".join(lines), (steam_info.get("header_image") or None)
+
+
+async def notify_voiceover_events(events: list[dict[str, Any]]) -> None:
+    if not events or not settings.telegram_chat_id:
+        return
+    chunks: list[str] = []
+    for ev in events:
+        if ev["status"] == "released":
+            summary, _ = await build_game_summary(ev["appid"])
+            dl = f'\n🔗 <a href="{html.escape(ev["download_url"])}">Скачать озвучку</a>' if ev["download_url"] else ""
+            chunks.append(f"🔥 <b>Вышла живая озвучка от {html.escape(ev['studio_name'])}!</b>{dl}\n\n{summary}")
+        else:
+            chunks.append(
+                f"🎙 <b>Начата работа над озвучкой:</b> {html.escape(ev['game_name'])}\n"
+                f"Студия: {html.escape(ev['studio_name'])}\n"
+                f'<a href="https://store.steampowered.com/app/{ev["appid"]}/">Открыть в Steam</a>'
+            )
+    await send_telegram_message(settings.telegram_chat_id, "\n\n──────────\n\n".join(chunks))
+
+
+async def notify_wishlist_alerts(alerts: list[dict[str, Any]]) -> None:
+    if not alerts or not settings.telegram_chat_id:
+        return
+    lines = ["💎 <b>Выгодные цены по списку желаемого:</b>\n"]
+    for a in alerts[:10]:
+        reasons = "; ".join(a["reasons"])
+        line = f"• <b>{html.escape(a['name'])}</b> — {html.escape(reasons)}"
+        if a.get("best_offer"):
+            line += f' (<a href="{html.escape(a["best_offer"]["url"])}">открыть лот</a>)'
+        lines.append(line)
+    await send_telegram_message(settings.telegram_chat_id, "\n".join(lines))
+
+
+async def _handle_message(chat_id: str, text: str) -> None:
+    cmd = text.strip()
+    if cmd in ("/start", "/help"):
+        await send_telegram_message(
+            chat_id,
+            "Привет! Отправь мне название игры или ссылку на Steam — я покажу наличие живой русской озвучки, "
+            "цену в тенге и рублях (+наценка), исторический минимум и лучшие ключи с Plati.Market и GGSEL.\n\n"
+            "Команды:\n"
+            "/news — проверить свежие новости студий сейчас\n"
+            "/wishlist — проверить рекорды цен по списку желаемого сейчас",
+        )
+        return
+
+    if cmd == "/news":
+        await send_telegram_message(chat_id, "Проверяю каналы студий…")
+        res = await check_studio_news()
+        if res["events"]:
+            await notify_voiceover_events(res["events"])
+        else:
+            await send_telegram_message(chat_id, "Новых анонсов или релизов озвучек пока нет.")
+        return
+
+    if cmd == "/wishlist":
+        await send_telegram_message(chat_id, "Проверяю список желаемого Steam и площадки…")
+        res = await check_wishlist_records()
+        if res.get("note"):
+            await send_telegram_message(chat_id, res["note"])
+        elif res["alerts"]:
+            await notify_wishlist_alerts(res["alerts"])
+        else:
+            await send_telegram_message(chat_id, f"Проверено игр: {res['checked']}. Новых рекордов цены пока нет.")
+        return
+
+    m = APPID_URL_RE.search(cmd)
+    if m:
+        appid = int(m.group(1))
+        reply, photo = await build_game_summary(appid)
+        await send_telegram_message(chat_id, reply, photo_url=photo)
+        return
+
+    if cmd.isdigit():
+        reply, photo = await build_game_summary(int(cmd))
+        await send_telegram_message(chat_id, reply, photo_url=photo)
+        return
+
+    matches = await search_steam_games(cmd, limit=6)
+    if not matches:
+        await send_telegram_message(chat_id, "Игра не найдена в Steam. Попробуй точное название или ссылку.")
+        return
+
+    if len(matches) == 1 or matches[0]["name"].strip().lower() == cmd.lower():
+        reply, photo = await build_game_summary(matches[0]["appid"])
+        await send_telegram_message(chat_id, reply, photo_url=photo)
+        return
+
+    buttons = [
+        [{"text": g["name"][:48], "callback_data": f"app:{g['appid']}"}]
+        for g in matches
+    ]
+    await send_telegram_message(
+        chat_id,
+        f"Нашлось несколько игр по запросу «{html.escape(cmd)}». Выбери нужную:",
+        reply_markup={"inline_keyboard": buttons},
+    )
+
+
+async def telegram_polling_loop() -> None:
+    if not settings.telegram_bot_token:
+        return
+
+    offset = 0
+    base = f"https://api.telegram.org/bot{settings.telegram_bot_token}"
+    while True:
+        try:
+            async with make_client(use_proxy=True, timeout=35.0) as client:
+                resp = await client.get(
+                    f"{base}/getUpdates",
+                    params={"offset": offset, "timeout": 25},
+                )
+                resp.raise_for_status()
+                updates = resp.json().get("result") or []
+
+            for upd in updates:
+                offset = max(offset, int(upd["update_id"]) + 1)
+
+                cb = upd.get("callback_query")
+                if cb:
+                    cb_chat = str(((cb.get("message") or {}).get("chat") or {}).get("id") or "")
+                    cb_data = str(cb.get("data") or "")
+                    await answer_callback_query(str(cb.get("id") or ""))
+                    if not cb_chat or (settings.telegram_chat_id and cb_chat != str(settings.telegram_chat_id)):
+                        continue
+                    if cb_data.startswith("app:"):
+                        try:
+                            appid = int(cb_data.split(":", 1)[1])
+                            reply, photo = await build_game_summary(appid)
+                            await send_telegram_message(cb_chat, reply, photo_url=photo)
+                        except Exception as exc:
+                            await send_telegram_message(cb_chat, f"Ошибка обработки: {exc}")
+                    continue
+
+                msg = upd.get("message") or {}
+                chat_id = str((msg.get("chat") or {}).get("id") or "")
+                text = str(msg.get("text") or "").strip()
+                if not chat_id or not text:
+                    continue
+                if settings.telegram_chat_id and chat_id != str(settings.telegram_chat_id):
+                    continue
+                try:
+                    await _handle_message(chat_id, text)
+                except Exception as exc:
+                    await send_telegram_message(chat_id, f"Ошибка обработки запроса: {exc}")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            await asyncio.sleep(5)
+
+
+async def weekly_scheduler_loop() -> None:
+    # Не нагружаем сервер при старте — первая плановая проверка через 6 часов, далее раз в неделю
+    await asyncio.sleep(6 * 60 * 60)
+    while True:
+        try:
+            news_res = await check_studio_news()
+            if news_res.get("events"):
+                await notify_voiceover_events(news_res["events"])
+        except Exception:
+            pass
+
+        try:
+            wl_res = await check_wishlist_records()
+            if wl_res.get("alerts"):
+                await notify_wishlist_alerts(wl_res["alerts"])
+        except Exception:
+            pass
+
+        await asyncio.sleep(WEEKLY_INTERVAL_SECONDS)

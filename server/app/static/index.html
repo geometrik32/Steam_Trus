@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Steam Hub — Живые озвучки и цены</title>
+  <style>
+    :root {
+      --bg: #0f141c;
+      --surface: #171f2b;
+      --surface-2: #1e2838;
+      --border: #2a374b;
+      --text: #e6edf7;
+      --muted: #8ea0b8;
+      --accent: #4ea1ff;
+      --green: #38d39f;
+      --amber: #f5b942;
+      --danger: #f06565;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 20px 16px 48px; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; padding-bottom: 18px; border-bottom: 1px solid var(--border);
+    }
+    h1 { margin: 0; font-size: 22px; font-weight: 700; }
+    .rate-pill {
+      display: flex; align-items: center; gap: 10px; background: var(--surface);
+      border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; font-size: 13px;
+    }
+    .rate-pill input {
+      width: 58px; background: var(--bg); border: 1px solid var(--border);
+      color: var(--text); border-radius: 6px; padding: 4px 6px; text-align: center;
+    }
+    .tabs { display: flex; gap: 8px; margin: 20px 0 18px; }
+    .tab {
+      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+      padding: 9px 16px; border-radius: 10px; cursor: pointer; font-size: 14px; font-weight: 600;
+    }
+    .tab.active { background: var(--accent); color: #08111d; border-color: var(--accent); }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .toolbar {
+      display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; align-items: center;
+    }
+    input[type="text"], input[type="number"], select {
+      background: var(--surface); border: 1px solid var(--border); color: var(--text);
+      padding: 9px 12px; border-radius: 9px; font-size: 14px;
+    }
+    .btn {
+      background: var(--accent); color: #08111d; border: none; padding: 9px 15px;
+      border-radius: 9px; font-weight: 600; cursor: pointer; font-size: 14px;
+    }
+    .btn.secondary { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px;
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+      overflow: hidden; display: flex; flex-direction: column;
+    }
+    .card img { width: 100%; height: 132px; object-fit: cover; background: #0a0e14; }
+    .card-body { padding: 14px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+    .card-title { font-weight: 700; font-size: 16px; }
+    .meta { font-size: 13px; color: var(--muted); }
+    .badge {
+      display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      width: fit-content;
+    }
+    .badge.released { background: rgba(56,211,159,0.16); color: var(--green); }
+    .badge.in_progress { background: rgba(245,185,66,0.16); color: var(--amber); }
+    .badge.market { background: rgba(78,161,255,0.16); color: var(--accent); }
+    .links { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; padding-top: 6px; }
+    a.link-btn {
+      text-decoration: none; font-size: 13px; font-weight: 600; padding: 6px 10px;
+      border-radius: 8px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+    }
+    a.link-btn.primary { background: var(--green); color: #061812; border-color: var(--green); }
+    .empty {
+      background: var(--surface); border: 1px dashed var(--border); border-radius: 12px;
+      padding: 28px; text-align: center; color: var(--muted);
+    }
+    .price-box {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+      padding: 18px; margin-top: 16px;
+    }
+    .offer-row {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 10px; padding: 11px 0; border-bottom: 1px solid var(--border);
+    }
+    .offer-row:last-child { border-bottom: none; }
+    .price-big { font-size: 18px; font-weight: 700; color: var(--green); }
+    .search-results { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+    .search-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px 12px; cursor: pointer;
+    }
+    .search-item:hover { border-color: var(--accent); }
+    .search-item-left { display: flex; align-items: center; gap: 12px; }
+    .search-item img { width: 72px; height: 34px; object-fit: cover; border-radius: 5px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Steam Hub — Живые озвучки и цены</h1>
+      <div class="rate-pill">
+        <span id="rateText">Загрузка курса…</span>
+        <label>Наценка %:
+          <input id="markupInput" type="number" step="0.5" min="0" max="50" value="5" />
+        </label>
+        <button class="btn secondary" id="saveMarkupBtn">ОК</button>
+      </div>
+    </header>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="prices">Проверка цен и площадок</button>
+      <button class="tab" data-tab="voiceovers">Каталог живых озвучек</button>
+    </div>
+
+    <section id="tab-prices" class="panel active">
+      <div class="toolbar">
+        <input id="priceSearchInput" type="text" placeholder="Название игры или Steam AppID (например: Psychonauts 2 или 607080)" style="flex:1; min-width: 260px;" />
+        <button class="btn" id="priceSearchBtn">Найти</button>
+      </div>
+      <div id="searchResults" class="search-results"></div>
+      <div id="priceDetails"></div>
+    </section>
+
+    <section id="tab-voiceovers" class="panel">
+      <div class="toolbar">
+        <input id="voSearch" type="text" placeholder="Поиск по игре или студии…" style="flex:1; min-width:200px;" />
+        <select id="voStudio"><option value="">Все студии</option></select>
+        <select id="voStatus">
+          <option value="">Любой статус</option>
+          <option value="released">Вышла</option>
+          <option value="in_progress">В разработке</option>
+        </select>
+      </div>
+      <div id="voGrid" class="grid"></div>
+    </section>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    document.querySelectorAll('.tab').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        $('tab-' + btn.dataset.tab).classList.add('active');
+      });
+    });
+
+    async function loadRate() {
+      const res = await fetch('/api/rate');
+      if (!res.ok) return;
+      const data = await res.json();
+      $('markupInput').value = data.markup_percent;
+      $('rateText').textContent = `100 ₸ ≈ ${(data.effective_rate * 100).toFixed(2)} ₽ (ЦБ + ${data.markup_percent}%)`;
+    }
+
+    $('saveMarkupBtn').addEventListener('click', async () => {
+      const val = parseFloat($('markupInput').value || '5');
+      await fetch('/api/settings', {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({kzt_markup_percent: val})
+      });
+      await loadRate();
+    });
+
+    async function loadStudios() {
+      const res = await fetch('/api/studios');
+      const studios = await res.json();
+      const sel = $('voStudio');
+      studios.forEach(s => {
+        const opt = document.createElement('option');
+        opt.value = s.id;
+        opt.textContent = s.name;
+        sel.appendChild(opt);
+      });
+    }
+
+    async function loadVoiceovers() {
+      const params = new URLSearchParams();
+      if ($('voSearch').value.trim()) params.set('q', $('voSearch').value.trim());
+      if ($('voStudio').value) params.set('studio_id', $('voStudio').value);
+      if ($('voStatus').value) params.set('status', $('voStatus').value);
+      const res = await fetch('/api/voiceovers?' + params.toString());
+      const items = await res.json();
+      const grid = $('voGrid');
+      if (!items.length) {
+        grid.innerHTML = '<div class="empty" style="grid-column:1/-1;">Пока каталог пуст — добавим сюда твои студии и озвучки, как только соберём список студий.</div>';
+        return;
+      }
+      grid.innerHTML = items.map(v => `
+        <div class="card">
+          <img src="https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${v.steam_appid}/header.jpg" alt="" />
+          <div class="card-body">
+            <span class="badge ${v.status}">${v.status === 'released' ? 'Живая озвучка вышла' : 'В разработке'}</span>
+            <div class="card-title">${v.game_name}</div>
+            <div class="meta">Студия: ${v.studio_name}</div>
+            <div class="links">
+              ${v.download_url ? `<a class="link-btn primary" href="${v.download_url}" target="_blank">Скачать</a>` : ''}
+              <a class="link-btn" href="https://store.steampowered.com/app/${v.steam_appid}/" target="_blank">Steam</a>
+            </div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    $('voSearch').addEventListener('input', loadVoiceovers);
+    $('voStudio').addEventListener('change', loadVoiceovers);
+    $('voStatus').addEventListener('change', loadVoiceovers);
+
+    async function runPriceSearch() {
+      const q = $('priceSearchInput').value.trim();
+      if (!q) return;
+      $('searchResults').innerHTML = '<div class="meta">Ищем в Steam…</div>';
+      $('priceDetails').innerHTML = '';
+
+      if (/^\d+$/.test(q)) {
+        $('searchResults').innerHTML = '';
+        await loadGamePrices(parseInt(q, 10));
+        return;
+      }
+
+      const res = await fetch('/api/prices/search?q=' + encodeURIComponent(q));
+      const data = await res.json();
+      if (!data.games.length) {
+        $('searchResults').innerHTML = '<div class="empty">Игры не найдены.</div>';
+        return;
+      }
+      $('searchResults').innerHTML = data.games.map(g => `
+        <div class="search-item" onclick="loadGamePrices(${g.appid})">
+          <div class="search-item-left">
+            <img src="${g.tiny_image}" alt="" />
+            <div>
+              <div style="font-weight:600;">${g.name}</div>
+              <div class="meta">AppID: ${g.appid}</div>
+            </div>
+          </div>
+          <div style="font-weight:600;">
+            ${g.final_kzt != null ? `${Math.round(g.final_kzt).toLocaleString('ru-RU')} ₸ (~${g.final_rub.toLocaleString('ru-RU')} ₽)` : 'Нет цены / бесплатно'}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function loadGamePrices(appid) {
+      $('priceDetails').innerHTML = '<div class="price-box">Загружаем цены Steam, минимум и площадки Plati.Market / GGSEL…</div>';
+      const res = await fetch('/api/prices/' + appid);
+      if (!res.ok) {
+        $('priceDetails').innerHTML = '<div class="price-box">Не удалось загрузить данные по игре.</div>';
+        return;
+      }
+      const d = await res.json();
+      const s = d.steam;
+      const low = d.historical_low;
+      const offers = d.markets.offers || [];
+
+      const lowHtml = low.available
+        ? `${low.low_kzt != null ? `<strong>~${low.low_kzt.toLocaleString('ru-RU')} ₸</strong>` : ''}${low.low_rub != null ? ` (~<strong>${low.low_rub.toLocaleString('ru-RU')} ₽</strong>)` : ''}${low.cut_percent != null ? ` · макс. скидка <strong>-${low.cut_percent}%</strong>` : ''}${low.low_usd != null ? ` ($${low.low_usd})` : ''}`
+        : `<span class="meta">${low.note || 'Нет данных'}</span>`;
+
+      const offersHtml = offers.length
+        ? offers.map(o => `
+            <div class="offer-row">
+              <div>
+                <span class="badge market">${o.market}</span>
+                <span class="badge in_progress">${o.kind}</span>
+                <div style="margin-top:4px; font-weight:600;">${o.title}</div>
+                <div class="meta">${o.seller ? `Продавец: ${o.seller}` : ''} ${o.sales ? `· Продаж: ${o.sales}` : ''}</div>
+              </div>
+              <div style="display:flex; align-items:center; gap:12px;">
+                <div class="price-big">${o.price_rub.toLocaleString('ru-RU')} ₽</div>
+                <a class="link-btn primary" href="${o.url}" target="_blank">Открыть</a>
+              </div>
+            </div>
+          `).join('')
+        : '<div class="meta" style="padding-top:8px;">Подходящих ключей/гифтов после фильтрации не найдено.</div>';
+
+      $('priceDetails').innerHTML = `
+        <div class="price-box">
+          <div style="display:flex; flex-wrap:wrap; gap:16px; align-items:center; justify-content:space-between;">
+            <div>
+              <div style="font-size:20px; font-weight:700;">${s.name}</div>
+              <div class="meta" style="margin-top:4px;">
+                Steam (KZ): <strong>${s.final_formatted}</strong>
+                ${s.final_rub != null ? ` (~<strong>${s.final_rub.toLocaleString('ru-RU')} ₽</strong> с наценкой ${d.rate.markup_percent}%)` : ''}
+                ${s.discount_percent ? ` · скидка -${s.discount_percent}%` : ''}
+              </div>
+              <div class="meta" style="margin-top:4px;">Исторический минимум SteamDB (KZ): ${lowHtml}</div>
+            </div>
+            <div class="links" style="margin-top:0;">
+              <a class="link-btn" href="${s.store_url}" target="_blank">Steam</a>
+              <a class="link-btn" href="${s.steamdb_url}" target="_blank">SteamDB</a>
+            </div>
+          </div>
+          <h3 style="margin:18px 0 6px; font-size:15px;">Ключи и подарки (Plati.Market + GGSEL)</h3>
+          ${offersHtml}
+        </div>
+      `;
+    }
+
+    $('priceSearchBtn').addEventListener('click', runPriceSearch);
+    $('priceSearchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') runPriceSearch(); });
+
+    loadRate();
+    loadStudios();
+    loadVoiceovers();
+  </script>
+</body>
+</html>

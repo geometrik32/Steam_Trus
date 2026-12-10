@@ -1,0 +1,286 @@
+import asyncio
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from .db import get_conn, get_markup_percent, init_db, set_markup_percent, utc_now_iso
+from .services.cbr import convert_kzt_to_rub, get_kzt_to_rub_rate
+from .services.itad import get_kz_historical_low
+from .services.markets import search_all_markets
+from .services.steam import get_steam_app_kz, search_steam_games
+from .services.telegram_bot import (
+    notify_voiceover_events,
+    notify_wishlist_alerts,
+    telegram_polling_loop,
+    weekly_scheduler_loop,
+)
+from .services.voiceover_watcher import check_studio_news
+from .services.wishlist import check_wishlist_records
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    tasks = [
+        asyncio.create_task(telegram_polling_loop()),
+        asyncio.create_task(weekly_scheduler_loop()),
+    ]
+    try:
+        yield
+    finally:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+app = FastAPI(title="Steam Hub — Озвучки и цены", version="0.1.0", lifespan=lifespan)
+
+# Разрешаем запросы из клиента Steam (Millennium) и локального браузера
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class MarkupUpdate(BaseModel):
+    kzt_markup_percent: float = Field(..., ge=0.0, le=50.0)
+
+
+class StudioCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    website_url: str = ""
+    telegram_channel: str = ""
+
+
+class VoiceoverUpsert(BaseModel):
+    steam_appid: int = Field(..., gt=0)
+    game_name: str = Field(..., min_length=1, max_length=200)
+    studio_id: int = Field(..., gt=0)
+    status: Literal["in_progress", "released"]
+    download_url: str = ""
+    notes: str = ""
+
+
+@app.get("/", include_in_schema=False)
+async def web_showcase():
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/api/health")
+async def health():
+    return {"status": "ok", "kzt_markup_percent": get_markup_percent()}
+
+
+@app.get("/api/rate")
+async def rate(refresh: bool = False):
+    try:
+        return await get_kzt_to_rub_rate(force_refresh=refresh)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Не удалось получить курс ЦБ: {exc}")
+
+
+@app.patch("/api/settings")
+async def update_settings(payload: MarkupUpdate):
+    new_val = set_markup_percent(payload.kzt_markup_percent)
+    return {"kzt_markup_percent": new_val}
+
+
+@app.get("/api/studios")
+async def list_studios():
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, name, website_url, telegram_channel, active FROM studios ORDER BY name"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@app.post("/api/studios")
+async def create_studio(payload: StudioCreate):
+    now = utc_now_iso()
+    with get_conn() as conn:
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO studios (name, website_url, telegram_channel, active, created_at)
+                VALUES (?, ?, ?, 1, ?)
+                """,
+                (payload.name.strip(), payload.website_url.strip(), payload.telegram_channel.strip(), now),
+            )
+        except Exception:
+            raise HTTPException(status_code=409, detail="Студия с таким названием уже есть")
+        row = conn.execute(
+            "SELECT id, name, website_url, telegram_channel, active FROM studios WHERE id = ?",
+            (cur.lastrowid,),
+        ).fetchone()
+    return dict(row)
+
+
+@app.get("/api/voiceovers")
+async def list_voiceovers(
+    appid: int | None = None,
+    studio_id: int | None = None,
+    status: Literal["in_progress", "released"] | None = None,
+    q: str | None = None,
+):
+    clauses = []
+    params: list = []
+    if appid is not None:
+        clauses.append("v.steam_appid = ?")
+        params.append(appid)
+    if studio_id is not None:
+        clauses.append("v.studio_id = ?")
+        params.append(studio_id)
+    if status is not None:
+        clauses.append("v.status = ?")
+        params.append(status)
+    if q:
+        clauses.append("(LOWER(v.game_name) LIKE ? OR LOWER(s.name) LIKE ?)")
+        like = f"%{q.strip().lower()}%"
+        params.extend([like, like])
+
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    sql = f"""
+        SELECT
+            v.id, v.steam_appid, v.game_name, v.studio_id, s.name AS studio_name,
+            v.status, v.download_url, v.notes, v.updated_at
+        FROM voiceovers v
+        JOIN studios s ON s.id = v.studio_id
+        {where}
+        ORDER BY v.updated_at DESC, v.game_name ASC
+    """
+    with get_conn() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+@app.post("/api/voiceovers")
+async def upsert_voiceover(payload: VoiceoverUpsert):
+    now = utc_now_iso()
+    with get_conn() as conn:
+        studio = conn.execute("SELECT id FROM studios WHERE id = ?", (payload.studio_id,)).fetchone()
+        if not studio:
+            raise HTTPException(status_code=404, detail="Студия не найдена")
+        conn.execute(
+            """
+            INSERT INTO voiceovers (steam_appid, game_name, studio_id, status, download_url, notes, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(steam_appid, studio_id) DO UPDATE SET
+                game_name = excluded.game_name,
+                status = excluded.status,
+                download_url = excluded.download_url,
+                notes = excluded.notes,
+                updated_at = excluded.updated_at
+            """,
+            (
+                payload.steam_appid,
+                payload.game_name.strip(),
+                payload.studio_id,
+                payload.status,
+                payload.download_url.strip(),
+                payload.notes.strip(),
+                now,
+            ),
+        )
+        row = conn.execute(
+            """
+            SELECT v.id, v.steam_appid, v.game_name, v.studio_id, s.name AS studio_name,
+                   v.status, v.download_url, v.notes, v.updated_at
+            FROM voiceovers v
+            JOIN studios s ON s.id = v.studio_id
+            WHERE v.steam_appid = ? AND v.studio_id = ?
+            """,
+            (payload.steam_appid, payload.studio_id),
+        ).fetchone()
+    return dict(row)
+
+
+@app.delete("/api/voiceovers/{voiceover_id}")
+async def delete_voiceover(voiceover_id: int):
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM voiceovers WHERE id = ?", (voiceover_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Запись не найдена")
+    return {"deleted": voiceover_id}
+
+
+@app.get("/api/prices/search")
+async def search_games_for_prices(q: str = Query(..., min_length=2)):
+    games = await search_steam_games(q.strip(), limit=8)
+    rate_info = await get_kzt_to_rub_rate()
+    for g in games:
+        if g["final_kzt"] is not None:
+            g["final_rub"] = convert_kzt_to_rub(g["final_kzt"], rate_info["effective_rate"])
+        else:
+            g["final_rub"] = None
+    return {"rate": rate_info, "games": games}
+
+
+@app.get("/api/prices/{appid}")
+async def game_prices(appid: int):
+    steam_info, rate_info = await asyncio.gather(
+        get_steam_app_kz(appid),
+        get_kzt_to_rub_rate(),
+    )
+    if not steam_info:
+        raise HTTPException(status_code=404, detail="Игра не найдена в Steam (KZ)")
+
+    itad_low, markets = await asyncio.gather(
+        get_kz_historical_low(appid, initial_kzt=steam_info.get("initial_kzt")),
+        search_all_markets(steam_info["name"], per_market_limit=5),
+    )
+
+    steam_rub = (
+        convert_kzt_to_rub(steam_info["final_kzt"], rate_info["effective_rate"])
+        if steam_info["final_kzt"] is not None
+        else None
+    )
+    steam_info["final_rub"] = steam_rub
+
+    if itad_low.get("available") and itad_low.get("low_kzt") is not None:
+        itad_low["low_rub"] = convert_kzt_to_rub(float(itad_low["low_kzt"]), rate_info["effective_rate"])
+    else:
+        itad_low["low_rub"] = None
+
+    with get_conn() as conn:
+        vo_rows = conn.execute(
+            """
+            SELECT v.id, v.status, v.download_url, v.notes, s.name AS studio_name
+            FROM voiceovers v
+            JOIN studios s ON s.id = v.studio_id
+            WHERE v.steam_appid = ?
+            """,
+            (appid,),
+        ).fetchall()
+
+    return {
+        "steam": steam_info,
+        "rate": rate_info,
+        "historical_low": itad_low,
+        "markets": markets,
+        "voiceovers": [dict(r) for r in vo_rows],
+    }
+
+
+@app.post("/api/tasks/check-news")
+async def trigger_news_check():
+    res = await check_studio_news()
+    if res.get("events"):
+        await notify_voiceover_events(res["events"])
+    return res
+
+
+@app.post("/api/tasks/check-wishlist")
+async def trigger_wishlist_check():
+    res = await check_wishlist_records()
+    if res.get("alerts"):
+        await notify_wishlist_alerts(res["alerts"])
+    return res

@@ -1,0 +1,180 @@
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import Iterator
+
+from .config import settings
+
+STARTER_STUDIOS = [
+    ("GamesVoice", "https://www.gamesvoice.ru/", "gamesvoiceru", 1),
+    ("Mechanics VoiceOver", "https://vk.com/mvo_team", "rg_mvo", 1),
+    ("COOL-GAMES", "https://vk.com/coolgames_studio", "coolgames_studio", 1),
+    ("ElikaStudio", "", "", 1),
+    ("Designer Team", "", "", 1),
+    ("R.G. DualShock", "", "", 1),
+    ("Amber", "", "", 1),
+    ("CGInfo", "", "", 1),
+    ("The Bullfinch Team", "https://vk.com/thebullfinchteam", "TheBullfinchTeam", 1),
+    ("Piligrim Voice", "https://vk.com/piligrim_voice", "PiligrimVoice", 1),
+    ("VoicePlay", "", "", 1),
+    ("Chpok Street", "", "", 1),
+    ("Inter-Voice", "", "", 1),
+    ("Team Raccoon", "", "", 1),
+    ("SHIZA Project", "", "", 1),
+    ("Реплика", "", "", 1),
+    ("Eloquence Studio", "", "", 1),
+    ("Voice of Folk", "", "", 1),
+    ("NikiStudio", "", "", 1),
+    ("Dark Sonic & Co.", "", "", 1),
+    ("Orta Dub", "", "", 1),
+    ("Студия Пазл", "", "", 1),
+    ("KrakenVO", "", "", 1),
+    ("FreedomHellVOICE", "", "", 1),
+    ("LapkiDub Studio", "", "", 1),
+    ("Saint-Sound", "", "", 1),
+    ("AniLibria", "", "", 1),
+    ("Flarrow Films", "", "", 1),
+    ("SunDub", "", "", 1),
+    ("SKETCHES", "", "", 1),
+    ("DubClub Games", "", "", 1),
+    ("Blue Pea", "", "", 1),
+    ("What If?", "", "", 1),
+    ("EnterTorMent", "", "", 1),
+    ("RavenCat", "", "", 1),
+    ("Shimon", "", "", 1),
+]
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def init_db() -> None:
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    with get_conn() as conn:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS studios (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                website_url TEXT NOT NULL DEFAULT '',
+                telegram_channel TEXT NOT NULL DEFAULT '',
+                last_post_id INTEGER NOT NULL DEFAULT 0,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS voiceovers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                steam_appid INTEGER NOT NULL,
+                game_name TEXT NOT NULL,
+                studio_id INTEGER NOT NULL REFERENCES studios(id) ON DELETE CASCADE,
+                status TEXT NOT NULL CHECK(status IN ('in_progress', 'released')),
+                download_url TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                UNIQUE(steam_appid, studio_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_voiceovers_appid ON voiceovers(steam_appid);
+            CREATE INDEX IF NOT EXISTS idx_voiceovers_status ON voiceovers(status);
+
+            CREATE TABLE IF NOT EXISTS exchange_rates (
+                pair TEXT PRIMARY KEY,
+                rate REAL NOT NULL,
+                source TEXT NOT NULL,
+                fetched_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS wishlist_price_history (
+                steam_appid INTEGER PRIMARY KEY,
+                game_name TEXT NOT NULL,
+                best_steam_kzt REAL,
+                best_steam_rub REAL,
+                itad_low_kzt REAL,
+                best_plati_rub REAL,
+                best_ggsel_rub REAL,
+                last_notified_price_rub REAL,
+                last_notified_at TEXT,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+
+        now = utc_now_iso()
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO app_settings (key, value, updated_at)
+            VALUES ('kzt_markup_percent', ?, ?)
+            """,
+            (str(settings.default_kzt_markup_percent), now),
+        )
+
+        for name, website, tg, active in STARTER_STUDIOS:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO studios (name, website_url, telegram_channel, active, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (name, website, tg, active, now),
+            )
+            if tg:
+                conn.execute(
+                    "UPDATE studios SET telegram_channel = ? WHERE name = ? AND telegram_channel = ''",
+                    (tg, name),
+                )
+
+        # Мягкая миграция: добавляем last_post_id в существующую таблицу studios, если её ещё нет
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(studios)").fetchall()]
+        if "last_post_id" not in cols:
+            conn.execute("ALTER TABLE studios ADD COLUMN last_post_id INTEGER NOT NULL DEFAULT 0")
+
+
+@contextmanager
+def get_conn() -> Iterator[sqlite3.Connection]:
+    conn = sqlite3.connect(settings.db_path, timeout=10.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_markup_percent() -> float:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT value FROM app_settings WHERE key = 'kzt_markup_percent'"
+        ).fetchone()
+        if row:
+            try:
+                return float(row["value"])
+            except ValueError:
+                pass
+    return settings.default_kzt_markup_percent
+
+
+def set_markup_percent(value: float) -> float:
+    clamped = max(0.0, min(50.0, round(float(value), 2)))
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value, updated_at)
+            VALUES ('kzt_markup_percent', ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            """,
+            (str(clamped), utc_now_iso()),
+        )
+    return clamped
