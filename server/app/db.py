@@ -5,18 +5,19 @@ from typing import Iterator
 
 from .config import settings
 
+REMOVE_STUDIOS = ("Shimon", "Blue Pea", "Flarrow Films", "Amber", "SKETCHES", "Orta Dub")
+
 STARTER_STUDIOS = [
     ("GamesVoice", "https://www.gamesvoice.ru/", "gamesvoiceru", 1),
     ("Mechanics VoiceOver", "https://vk.com/mvo_team", "rg_mvo", 1),
-    ("COOL-GAMES", "https://vk.com/coolgames_studio", "coolgames_studio", 1),
+    ("COOL-GAMES", "https://cool-games.info/", "coolgames_studio", 1),
     ("ElikaStudio", "https://vk.com/elikastudio", "elikastudio_live", 1),
     ("Designer Team", "https://vk.com/teamdescom", "", 1),
     ("R.G. DualShock", "https://vk.com/rgdshock", "RGDShock", 1),
-    ("Amber", "", "", 1),
     ("CGInfo", "https://vk.com/cginfo", "", 1),
     ("The Bullfinch Team", "https://vk.com/thebullfinchteam", "TheBullfinchTeam", 1),
     ("Piligrim Voice", "https://vk.com/piligrim_voice", "PiligrimVoice", 1),
-    ("VoicePlay", "https://vk.com/voiceplay_games", "", 1),
+    ("VoicePlay", "https://vk.com/voiceplay_games", "voiceplay_studios", 1),
     ("Chpok Street", "https://vk.com/chpok_street", "cpok_street", 1),
     ("Inter-Voice", "https://vk.com/inter_voice", "Inter_Voice_ru", 1),
     ("Team Raccoon", "https://vk.com/teamraccoon", "rg_mvo", 1),
@@ -25,23 +26,18 @@ STARTER_STUDIOS = [
     ("Eloquence Studio", "https://eloquence-studio.ru/", "", 1),
     ("Voice of Folk", "https://vk.com/club228769189", "", 1),
     ("NikiStudio", "https://nikistudio.ru/", "", 1),
-    ("Dark Sonic & Co.", "https://vk.com/dark_sonic_co", "", 1),
-    ("Orta Dub", "", "", 1),
+    ("Dark Sonic & Co.", "https://vk.com/dark_sonic_co", "dark_sonic_co", 1),
     ("Студия Пазл", "https://vk.com/puzzle.studio", "mystudiopazzle", 1),
     ("KrakenVO", "https://vk.com/krakenvo", "", 1),
-    ("FreedomHellVOICE", "https://vk.com/freedomhellvoice", "", 1),
+    ("FreedomHellVOICE", "https://freedomhellvoice.ru/", "", 1),
     ("LapkiDub Studio", "https://vk.com/lapkidub", "", 1),
     ("Saint-Sound", "https://vk.com/saint_sound", "", 1),
     ("AniLibria", "https://www.anilibria.tv/", "anilibria_tv", 1),
-    ("Flarrow Films", "https://vk.com/flarrowfilms", "flarrowfilms", 1),
     ("SunDub", "https://vk.com/sundub", "", 1),
-    ("SKETCHES", "", "", 1),
     ("DubClub Games", "https://vk.com/dubclub_anime", "dubclub_online", 1),
-    ("Blue Pea", "https://vk.com/blue_pea_1q84", "", 1),
-    ("What If?", "", "", 1),
+    ("What If?", "https://whatif.one/", "", 1),
     ("EnterTorMent", "https://oper.ru/", "", 1),
     ("RavenCat", "https://vk.com/ravencatstudio", "ravencatstudio", 1),
-    ("Shimon", "", "shimonmood", 1),
 ]
 
 
@@ -108,6 +104,14 @@ def init_db() -> None:
                 last_notified_at TEXT,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS steam_app_languages (
+                steam_appid INTEGER PRIMARY KEY,
+                has_ru_audio INTEGER NOT NULL DEFAULT 0,
+                has_ru_text INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'ok',
+                checked_at TEXT NOT NULL
+            );
             """
         )
 
@@ -119,6 +123,9 @@ def init_db() -> None:
             """,
             (str(settings.default_kzt_markup_percent), now),
         )
+
+        for name in REMOVE_STUDIOS:
+            conn.execute("DELETE FROM studios WHERE name = ?", (name,))
 
         for name, website, tg, active in STARTER_STUDIOS:
             conn.execute(
