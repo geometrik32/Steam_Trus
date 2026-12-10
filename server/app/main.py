@@ -14,7 +14,7 @@ from .services.http_client import make_client
 from .services.itad import get_kz_historical_low
 from .services.markets import search_all_markets
 from .services.steam import fetch_steam_app_languages, get_steam_app_kz, search_steam_games
-from .services.seed_voiceovers import seed_from_gamesvoice
+from .services.seed_voiceovers import seed_from_coolgames, seed_from_gamesvoice
 from .services.telegram_bot import (
     notify_voiceover_events,
     notify_wishlist_alerts,
@@ -363,6 +363,13 @@ async def trigger_wishlist_check():
 @app.post("/api/tasks/seed-gamesvoice")
 async def trigger_seed_gamesvoice():
     return await seed_from_gamesvoice()
+
+
+@app.post("/api/tasks/seed-all")
+async def trigger_seed_all():
+    gv = await seed_from_gamesvoice()
+    cg = await seed_from_coolgames()
+    return {"gamesvoice": gv, "coolgames": cg}
 
 
 @app.post("/api/library/voiceovers")

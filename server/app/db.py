@@ -5,7 +5,17 @@ from typing import Iterator
 
 from .config import settings
 
-REMOVE_STUDIOS = ("Shimon", "Blue Pea", "Flarrow Films", "Amber", "SKETCHES", "Orta Dub")
+REMOVE_STUDIOS = (
+    "Shimon",
+    "Blue Pea",
+    "Flarrow Films",
+    "Amber",
+    "SKETCHES",
+    "Orta Dub",
+    "EnterTorMent",
+    "RavenCat",
+    "AniLibria",
+)
 
 STARTER_STUDIOS = [
     ("GamesVoice", "https://www.gamesvoice.ru/", "gamesvoiceru", 1),
@@ -32,12 +42,9 @@ STARTER_STUDIOS = [
     ("FreedomHellVOICE", "https://freedomhellvoice.ru/", "", 1),
     ("LapkiDub Studio", "https://vk.com/lapkidub", "", 1),
     ("Saint-Sound", "https://vk.com/saint_sound", "", 1),
-    ("AniLibria", "https://www.anilibria.tv/", "anilibria_tv", 1),
     ("SunDub", "https://vk.com/sundub", "", 1),
     ("DubClub Games", "https://vk.com/dubclub_anime", "dubclub_online", 1),
     ("What If?", "https://whatif.one/", "", 1),
-    ("EnterTorMent", "https://oper.ru/", "", 1),
-    ("RavenCat", "https://vk.com/ravencatstudio", "ravencatstudio", 1),
 ]
 
 
