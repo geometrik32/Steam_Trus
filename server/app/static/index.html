@@ -71,11 +71,40 @@
       background: linear-gradient(135deg, #16202d, #233348); overflow: hidden;
     }
     .card-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .card-cover .status-badge {
+      position: absolute; top: 8px; right: 8px; z-index: 2;
+      display: inline-flex; align-items: center;
+      padding: 4px; border-radius: 999px;
+      border: 1px solid transparent;
+      background: transparent;
+      transition: background 0.2s ease, border-color 0.2s ease, padding 0.2s ease, box-shadow 0.2s ease;
+      cursor: default;
+    }
+    .card-cover .status-badge:hover {
+      padding: 4px 6px 4px 10px;
+      background: rgba(11, 15, 22, 0.86);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border-color: rgba(255, 255, 255, 0.14);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+    }
+    .card-cover .status-label {
+      max-width: 0; opacity: 0; overflow: hidden; white-space: nowrap;
+      font-size: 11px; font-weight: 600; line-height: 1;
+      color: var(--text);
+      transition: max-width 0.22s ease, opacity 0.18s ease, margin-right 0.22s ease;
+    }
+    .card-cover .status-badge:hover .status-label {
+      max-width: 140px; opacity: 1; margin-right: 6px;
+    }
     .card-cover .status-dot {
-      position: absolute; left: 9px; bottom: 9px;
-      width: 12px; height: 12px; border-radius: 50%;
+      width: 11px; height: 11px; border-radius: 50%; flex-shrink: 0;
       border: 2px solid rgba(10, 14, 20, 0.92);
       box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+      transition: transform 0.2s ease;
+    }
+    .card-cover .status-badge:hover .status-dot {
+      transform: scale(1.08);
     }
     .card-cover .status-dot.released { background: var(--green); }
     .card-cover .status-dot.in_progress { background: var(--amber); }
@@ -302,7 +331,10 @@
         <div class="card">
           <div class="card-cover">
             ${imgSrc ? `<img src="${imgSrc}" onerror="this.style.display='none'" alt="" />` : ''}
-            <span class="status-dot ${v.status}" title="${isReleased ? 'Вышла' : 'В разработке'}"></span>
+            <span class="status-badge" aria-label="${isReleased ? 'Вышла' : 'В разработке'}">
+              <span class="status-label">${isReleased ? 'Вышла' : 'В разработке'}</span>
+              <span class="status-dot ${v.status}"></span>
+            </span>
           </div>
           <div class="card-body">
             <div class="card-title-wrap"><span class="card-title-inner" title="${v.game_name}">${v.game_name}</span></div>

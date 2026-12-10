@@ -59,6 +59,50 @@ async def get_steam_app_kz(appid: int) -> dict[str, Any] | None:
     }
 
 
+def parse_russian_language_support(supported_languages: str) -> tuple[bool, bool]:
+    """Return (has_ru_audio, has_ru_text) from Steam appdetails supported_languages HTML."""
+    if not supported_languages:
+        return False, False
+    has_audio = bool(
+        re.search(r"(?:русский|russian)\s*(?:<[^>]+>)*\*", supported_languages, re.IGNORECASE)
+    )
+    has_text = bool(re.search(r"(?:русский|russian)\b", supported_languages, re.IGNORECASE))
+    return has_audio, has_text or has_audio
+
+
+async def fetch_steam_app_languages(
+    appid: int, client: Any | None = None
+) -> tuple[bool, bool, str] | None:
+    """Fetch Russian audio/text support from Steam appdetails.
+
+    Returns (has_ru_audio, has_ru_text, status) or None on transient/rate-limit error.
+    """
+    url = f"https://store.steampowered.com/api/appdetails?appids={appid}&cc=kz&l=russian"
+    try:
+        if client is not None:
+            resp = await client.get(url)
+        else:
+            async with make_client(use_proxy=True, timeout=12.0) as tmp_client:
+                resp = await tmp_client.get(url)
+        if resp.status_code == 429 or resp.status_code >= 500:
+            return None
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception:
+        return None
+
+    entry = payload.get(str(appid))
+    if not entry:
+        return None
+    if not entry.get("success"):
+        return False, False, "unavailable"
+
+    data = entry.get("data") or {}
+    supported = data.get("supported_languages") or ""
+    has_audio, has_text = parse_russian_language_support(supported)
+    return has_audio, has_text, "ok"
+
+
 async def search_steam_games(query: str, limit: int = 8) -> list[dict[str, Any]]:
     url = "https://store.steampowered.com/api/storesearch/"
     params = {"term": query, "cc": "kz", "l": "russian"}

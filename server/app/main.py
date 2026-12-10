@@ -10,9 +10,10 @@ from pydantic import BaseModel, Field
 
 from .db import get_conn, get_markup_percent, init_db, set_markup_percent, utc_now_iso
 from .services.cbr import convert_kzt_to_rub, get_kzt_to_rub_rate
+from .services.http_client import make_client
 from .services.itad import get_kz_historical_low
 from .services.markets import search_all_markets
-from .services.steam import get_steam_app_kz, search_steam_games
+from .services.steam import fetch_steam_app_languages, get_steam_app_kz, search_steam_games
 from .services.seed_voiceovers import seed_from_gamesvoice
 from .services.telegram_bot import (
     notify_voiceover_events,
@@ -38,6 +39,9 @@ async def lifespan(_app: FastAPI):
     finally:
         for t in tasks:
             t.cancel()
+        if _lang_worker_task and not _lang_worker_task.done():
+            _lang_worker_task.cancel()
+            tasks.append(_lang_worker_task)
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
@@ -74,6 +78,46 @@ class VoiceoverUpsert(BaseModel):
     status: Literal["in_progress", "released"]
     download_url: str = ""
     notes: str = ""
+
+
+class LibraryVoiceoversRequest(BaseModel):
+    appids: list[int] = Field(..., max_length=10000)
+
+
+_pending_lang_appids: set[int] = set()
+_lang_worker_task: asyncio.Task | None = None
+
+
+async def _run_language_scanner() -> None:
+    consecutive_errors = 0
+    async with make_client(use_proxy=True, timeout=12.0) as client:
+        while _pending_lang_appids:
+            appid = _pending_lang_appids.pop()
+            res = await fetch_steam_app_languages(appid, client=client)
+            if res is None:
+                _pending_lang_appids.add(appid)
+                consecutive_errors += 1
+                if consecutive_errors >= 5:
+                    break
+                await asyncio.sleep(15.0)
+                continue
+
+            consecutive_errors = 0
+            has_audio, has_text, status = res
+            with get_conn() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO steam_app_languages (steam_appid, has_ru_audio, has_ru_text, status, checked_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(steam_appid) DO UPDATE SET
+                        has_ru_audio = excluded.has_ru_audio,
+                        has_ru_text = excluded.has_ru_text,
+                        status = excluded.status,
+                        checked_at = excluded.checked_at
+                    """,
+                    (appid, int(has_audio), int(has_text), status, utc_now_iso()),
+                )
+            await asyncio.sleep(0.35)
 
 
 @app.get("/", include_in_schema=False)
@@ -319,3 +363,55 @@ async def trigger_wishlist_check():
 @app.post("/api/tasks/seed-gamesvoice")
 async def trigger_seed_gamesvoice():
     return await seed_from_gamesvoice()
+
+
+@app.post("/api/library/voiceovers")
+async def check_library_voiceovers(payload: LibraryVoiceoversRequest):
+    global _lang_worker_task
+    unique_appids = sorted({int(a) for a in payload.appids if a > 0})
+    if not unique_appids:
+        return {
+            "official_audio_appids": [],
+            "fan_released": [],
+            "checked_count": 0,
+            "pending_count": 0,
+        }
+
+    appid_set = set(unique_appids)
+    known_rows: dict[int, int] = {}
+    with get_conn() as conn:
+        for i in range(0, len(unique_appids), 500):
+            chunk = unique_appids[i : i + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT steam_appid, has_ru_audio FROM steam_app_languages WHERE steam_appid IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for r in rows:
+                known_rows[int(r["steam_appid"])] = int(r["has_ru_audio"])
+
+        fan_rows = conn.execute(
+            """
+            SELECT v.steam_appid, v.game_name, s.name AS studio_name, v.download_url, v.notes
+            FROM voiceovers v
+            JOIN studios s ON s.id = v.studio_id
+            WHERE v.status = 'released'
+            ORDER BY v.game_name ASC
+            """
+        ).fetchall()
+
+    missing = [a for a in unique_appids if a not in known_rows]
+    if missing:
+        _pending_lang_appids.update(missing)
+        if _lang_worker_task is None or _lang_worker_task.done():
+            _lang_worker_task = asyncio.create_task(_run_language_scanner())
+
+    official_audio_appids = [a for a, has_audio in known_rows.items() if has_audio == 1]
+    fan_released = [dict(r) for r in fan_rows if int(r["steam_appid"]) in appid_set]
+
+    return {
+        "official_audio_appids": official_audio_appids,
+        "fan_released": fan_released,
+        "checked_count": len(known_rows),
+        "pending_count": len(missing),
+    }
