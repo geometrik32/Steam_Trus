@@ -123,23 +123,15 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 18px;
-        height: 18px;
-        border-radius: 3px;
-        font-size: 11px;
-        margin-left: 5px;
+        margin: 0;
         vertical-align: middle;
         cursor: default;
       }
       .sh-lang-badge.released {
-        background: rgba(164, 208, 7, 0.2);
         color: #a4d007;
-        border: 1px solid rgba(164, 208, 7, 0.45);
       }
       .sh-lang-badge.in_progress {
-        background: rgba(245, 185, 66, 0.18);
         color: #f5b942;
-        border: 1px solid rgba(245, 185, 66, 0.45);
       }
 
       /* Список предложений площадок */
@@ -189,16 +181,14 @@
       .sh-price-action {
         display: inline-flex;
         align-items: center;
-        background: #000000;
-        padding: 2px;
         border-radius: 2px;
-        gap: 2px;
+        overflow: hidden;
         flex-shrink: 0;
       }
       .sh-offer-price {
         display: inline-block;
-        height: 30px;
-        line-height: 30px;
+        height: 34px;
+        line-height: 34px;
         padding: 0 10px;
         text-align: right;
         font-variant-numeric: tabular-nums;
@@ -210,10 +200,10 @@
         box-sizing: border-box;
       }
       .sh-price-action .sh-steam-btn.green {
-        height: 30px;
-        line-height: 30px;
-        padding: 0 14px;
-        border-radius: 2px;
+        height: 34px;
+        line-height: 34px;
+        padding: 0 15px;
+        border-radius: 0 2px 2px 0;
       }
       .sh-market-brand {
         display: inline-flex;
@@ -342,6 +332,10 @@
     return m ? parseInt(m[1], 10) : null;
   }
 
+  function voiceWaveSvg(size) {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" style="display:block;flex-shrink:0;"><line x1="4" y1="9" x2="4" y2="15"/><line x1="9.3" y1="5" x2="9.3" y2="19"/><line x1="14.6" y1="3" x2="14.6" y2="21"/><line x1="20" y1="8" x2="20" y2="16"/></svg>`;
+  }
+
   function renderVoiceoverBanner(voiceovers, purchaseArea) {
     if (!voiceovers.length || document.getElementById('sh-vo-banner')) return;
 
@@ -356,8 +350,9 @@
     banner.innerHTML = `
       <div class="sh-flex-between">
         <div>
-          <div class="sh-title">
-            ${isReleased ? '🎙 Есть живая русская озвучка' : '🎙 Живая русская озвучка в разработке'}
+          <div class="sh-title" style="display:flex;align-items:center;gap:8px;">
+            <span style="color:${isReleased ? '#a4d007' : '#f5b942'};">${voiceWaveSvg(18)}</span>
+            <span>${isReleased ? 'Есть живая русская озвучка' : 'Живая русская озвучка в разработке'}</span>
           </div>
           <div class="sh-sub">Студия: ${studios}</div>
         </div>
@@ -366,7 +361,8 @@
         </div>
       </div>
     `;
-    purchaseArea.parentNode.insertBefore(banner, purchaseArea);
+    const pricePanel = document.getElementById('sh-price-panel');
+    purchaseArea.parentNode.insertBefore(banner, pricePanel || purchaseArea);
   }
 
   function markLanguageTable(voiceovers) {
@@ -389,7 +385,7 @@
         if (audioCell && !audioCell.querySelector('.sh-lang-badge')) {
           const badge = document.createElement('span');
           badge.className = `sh-lang-badge ${isReleased ? 'released' : 'in_progress'}`;
-          badge.textContent = '🎙';
+          badge.innerHTML = voiceWaveSvg(15);
           badge.setAttribute(
             'data-sh-tip',
             isReleased ? `Живая озвучка: ${studios}` : `В разработке: ${studios}`

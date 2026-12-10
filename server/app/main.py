@@ -181,7 +181,7 @@ async def list_voiceovers(
     sql = f"""
         SELECT
             v.id, v.steam_appid, v.game_name, v.studio_id, s.name AS studio_name,
-            v.status, v.download_url, v.notes, v.updated_at
+            v.status, v.download_url, v.cover_url, v.notes, v.updated_at
         FROM voiceovers v
         JOIN studios s ON s.id = v.studio_id
         {where}

@@ -71,6 +71,13 @@
       background: linear-gradient(135deg, #16202d, #233348); overflow: hidden;
     }
     .card-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .card-cover .badge {
+      position: absolute; left: 8px; bottom: 8px;
+      backdrop-filter: blur(6px);
+      box-shadow: 0 2px 6px rgba(0,0,0,0.5);
+    }
+    .badge.released { background: rgba(20, 48, 38, 0.88); color: var(--green); border: 1px solid rgba(56,211,159,0.45); }
+    .badge.in_progress { background: rgba(48, 38, 16, 0.88); color: var(--amber); border: 1px solid rgba(245,185,66,0.45); }
     .card-body { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
     .card-title { font-weight: 700; font-size: 15px; line-height: 1.3; margin-top: 2px; }
     .meta { font-size: 13px; color: var(--muted); }
@@ -126,21 +133,12 @@
     </header>
 
     <div class="tabs">
-      <button class="tab active" data-tab="prices">Проверка цен и площадок</button>
-      <button class="tab" data-tab="voiceovers">Каталог живых озвучек</button>
+      <button class="tab active" data-tab="voiceovers">Каталог живых озвучек</button>
       <button class="tab" data-tab="studios">Студии и источники</button>
+      <button class="tab" data-tab="prices">Проверка цен и площадок</button>
     </div>
 
-    <section id="tab-prices" class="panel active">
-      <div class="toolbar">
-        <input id="priceSearchInput" type="text" placeholder="Название игры или Steam AppID (например: Psychonauts 2 или 607080)" style="flex:1; min-width: 260px;" />
-        <button class="btn" id="priceSearchBtn">Найти</button>
-      </div>
-      <div id="searchResults" class="search-results"></div>
-      <div id="priceDetails"></div>
-    </section>
-
-    <section id="tab-voiceovers" class="panel">
+    <section id="tab-voiceovers" class="panel active">
       <div class="toolbar">
         <input id="voSearch" type="text" placeholder="Поиск по игре или студии…" style="flex:1; min-width:200px;" />
         <select id="voStudio"><option value="">Все студии</option></select>
@@ -161,6 +159,15 @@
         <button class="btn" id="addStudioBtn">Добавить студию</button>
       </div>
       <div class="price-box" id="studiosList" style="margin-top:0;">Загрузка студий…</div>
+    </section>
+
+    <section id="tab-prices" class="panel">
+      <div class="toolbar">
+        <input id="priceSearchInput" type="text" placeholder="Название игры или Steam AppID (например: Psychonauts 2 или 607080)" style="flex:1; min-width: 260px;" />
+        <button class="btn" id="priceSearchBtn">Найти</button>
+      </div>
+      <div id="searchResults" class="search-results"></div>
+      <div id="priceDetails"></div>
     </section>
   </div>
 
@@ -270,19 +277,21 @@
       grid.innerHTML = items.map(v => {
         const isReleased = v.status === 'released';
         const btnLabel = isReleased ? 'Скачать' : 'Открыть';
+        const imgSrc = v.cover_url || (v.steam_appid > 0
+          ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${v.steam_appid}/header.jpg`
+          : '');
         return `
         <div class="card">
           <div class="card-cover">
-            <img src="https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${v.steam_appid}/header.jpg"
-                 onerror="this.style.display='none'" alt="" />
+            ${imgSrc ? `<img src="${imgSrc}" onerror="this.style.display='none'" alt="" />` : ''}
+            <span class="badge ${v.status}">${isReleased ? 'Вышла' : 'В разработке'}</span>
           </div>
           <div class="card-body">
-            <span class="badge ${v.status}">${isReleased ? 'Живая озвучка вышла' : 'В разработке'}</span>
             <div class="card-title">${v.game_name}</div>
             <div class="meta">Студия: ${v.studio_name}</div>
             <div class="links">
               ${v.download_url ? `<a class="link-btn ${isReleased ? 'primary' : ''}" href="${v.download_url}" target="_blank">${btnLabel}</a>` : ''}
-              <a class="link-btn" href="https://store.steampowered.com/app/${v.steam_appid}/" target="_blank">Steam</a>
+              ${v.steam_appid > 0 ? `<a class="link-btn" href="https://store.steampowered.com/app/${v.steam_appid}/" target="_blank">Steam</a>` : ''}
             </div>
           </div>
         </div>

@@ -80,6 +80,7 @@ def init_db() -> None:
                 studio_id INTEGER NOT NULL REFERENCES studios(id) ON DELETE CASCADE,
                 status TEXT NOT NULL CHECK(status IN ('in_progress', 'released')),
                 download_url TEXT NOT NULL DEFAULT '',
+                cover_url TEXT NOT NULL DEFAULT '',
                 notes TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL,
                 UNIQUE(steam_appid, studio_id)
@@ -138,10 +139,13 @@ def init_db() -> None:
                     (website, name),
                 )
 
-        # Мягкая миграция: добавляем last_post_id в существующую таблицу studios, если её ещё нет
+        # Мягкая миграция: добавляем недостающие колонки в существующие таблицы
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(studios)").fetchall()]
         if "last_post_id" not in cols:
             conn.execute("ALTER TABLE studios ADD COLUMN last_post_id INTEGER NOT NULL DEFAULT 0")
+        v_cols = [r["name"] for r in conn.execute("PRAGMA table_info(voiceovers)").fetchall()]
+        if "cover_url" not in v_cols:
+            conn.execute("ALTER TABLE voiceovers ADD COLUMN cover_url TEXT NOT NULL DEFAULT ''")
 
 
 @contextmanager
