@@ -124,6 +124,7 @@
     <div class="tabs">
       <button class="tab active" data-tab="prices">Проверка цен и площадок</button>
       <button class="tab" data-tab="voiceovers">Каталог живых озвучек</button>
+      <button class="tab" data-tab="studios">Студии и источники</button>
     </div>
 
     <section id="tab-prices" class="panel active">
@@ -146,6 +147,14 @@
         </select>
       </div>
       <div id="voGrid" class="grid"></div>
+    </section>
+
+    <section id="tab-studios" class="panel">
+      <div class="toolbar">
+        <button class="btn" id="seedGvBtn">Загрузить каталог GamesVoice</button>
+        <span class="meta" id="seedStatus"></span>
+      </div>
+      <div class="price-box" id="studiosList" style="margin-top:0;">Загрузка студий…</div>
     </section>
   </div>
 
@@ -189,7 +198,44 @@
         opt.textContent = s.name;
         sel.appendChild(opt);
       });
+
+      const listEl = $('studiosList');
+      listEl.innerHTML = studios.map(s => {
+        const tg = s.telegram_channel
+          ? `<a class="link-btn" href="https://t.me/${s.telegram_channel.replace(/^@/, '')}" target="_blank">@${s.telegram_channel.replace(/^@/, '')}</a>`
+          : '<span class="meta">Telegram-канал не задан</span>';
+        const site = s.website_url
+          ? `<a class="link-btn" href="${s.website_url}" target="_blank">Сайт / VK</a>`
+          : '';
+        return `
+          <div class="offer-row">
+            <div>
+              <div style="font-weight:700;">${s.name}</div>
+              <div class="meta">${s.telegram_channel ? 'Отслеживается автоматически' : 'В белом списке'}</div>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+              ${tg}
+              ${site}
+            </div>
+          </div>
+        `;
+      }).join('');
     }
+
+    $('seedGvBtn').addEventListener('click', async () => {
+      $('seedGvBtn').disabled = true;
+      $('seedStatus').textContent = 'Загружаем проекты GamesVoice и привязываем к Steam…';
+      try {
+        const res = await fetch('/api/tasks/seed-gamesvoice', { method: 'POST' });
+        const d = await res.json();
+        $('seedStatus').textContent = `Готово: добавлено/обновлено ${d.added} из ${d.total}`;
+        await loadVoiceovers();
+      } catch (e) {
+        $('seedStatus').textContent = 'Ошибка загрузки каталога.';
+      } finally {
+        $('seedGvBtn').disabled = false;
+      }
+    });
 
     async function loadVoiceovers() {
       const params = new URLSearchParams();

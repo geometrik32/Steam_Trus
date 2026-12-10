@@ -13,6 +13,7 @@ from .services.cbr import convert_kzt_to_rub, get_kzt_to_rub_rate
 from .services.itad import get_kz_historical_low
 from .services.markets import search_all_markets
 from .services.steam import get_steam_app_kz, search_steam_games
+from .services.seed_voiceovers import seed_from_gamesvoice
 from .services.telegram_bot import (
     notify_voiceover_events,
     notify_wishlist_alerts,
@@ -284,3 +285,8 @@ async def trigger_wishlist_check():
     if res.get("alerts"):
         await notify_wishlist_alerts(res["alerts"])
     return res
+
+
+@app.post("/api/tasks/seed-gamesvoice")
+async def trigger_seed_gamesvoice():
+    return await seed_from_gamesvoice()

@@ -13,8 +13,21 @@ services:
     networks:
       - default
       - vpn
+      - proxy
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: proxy
+      traefik.http.routers.steam-hub.rule: Host(`steam.aat-terra.ru`)
+      traefik.http.routers.steam-hub.entrypoints: websecure
+      traefik.http.routers.steam-hub.tls.certresolver: le-resolver
+      traefik.http.routers.steam-hub.middlewares: steam-hub-compress
+      traefik.http.middlewares.steam-hub-compress.compress: "true"
+      traefik.http.services.steam-hub.loadbalancer.server.port: "8080"
 
 networks:
   vpn:
     external: true
     name: orel-vpn_default
+  proxy:
+    external: true
+    name: proxy
