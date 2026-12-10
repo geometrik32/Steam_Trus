@@ -21,7 +21,7 @@ from .services.telegram_bot import (
     telegram_polling_loop,
     weekly_scheduler_loop,
 )
-from .services.voiceover_watcher import check_studio_news
+from .services.voiceover_watcher import check_studio_news, seed_from_telegram_channels
 from .services.wishlist import check_wishlist_records
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -370,6 +370,11 @@ async def trigger_seed_all():
     gv = await seed_from_gamesvoice()
     cg = await seed_from_coolgames()
     return {"gamesvoice": gv, "coolgames": cg}
+
+
+@app.post("/api/tasks/seed-telegram")
+async def trigger_seed_telegram():
+    return await seed_from_telegram_channels()
 
 
 @app.post("/api/library/voiceovers")
