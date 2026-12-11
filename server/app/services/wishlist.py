@@ -188,6 +188,7 @@ async def check_wishlist_records() -> dict[str, Any]:
                             "steam_rub": cur_rub,
                             "low_rub": low_rub,
                             "best_offer": best_offer,
+                            "cover_url": cover_url,
                             "reasons": reasons,
                         }
                     )

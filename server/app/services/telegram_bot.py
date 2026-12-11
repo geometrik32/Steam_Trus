@@ -147,6 +147,51 @@ async def notify_voiceover_events(events: list[dict[str, Any]]) -> None:
     await send_telegram_message(settings.telegram_chat_id, "\n\n──────────\n\n".join(chunks))
 
 
+def _format_deal_card(
+    *,
+    appid: int,
+    name: str,
+    low_rub: int | None,
+    deal_price_rub: int | None,
+    deal_source: str,
+    deal_url: str,
+    cover_url: str = "",
+) -> tuple[str, str | None]:
+    """Format a single game deal card as (caption_html, photo_url)."""
+    safe_name = html.escape(name)
+    steam_url = f"https://store.steampowered.com/app/{appid}/" if appid > 0 else ""
+    steamdb_url = f"https://steamdb.info/app/{appid}/" if appid > 0 else ""
+
+    title_line = f'🎮 <a href="{steam_url}"><b>{safe_name}</b></a>' if steam_url else f"🎮 <b>{safe_name}</b>"
+    low_price = f"<b>{low_rub} ₽</b>" if low_rub is not None else "<b>—</b>"
+    steamdb_label = f'<a href="{steamdb_url}">SteamDB</a>' if steamdb_url else "SteamDB"
+
+    best_price = f"<b>{deal_price_rub} ₽</b>" if deal_price_rub is not None else "<b>—</b>"
+    safe_source = html.escape(deal_source or "—")
+    resolved_deal_url = deal_url.strip() or (steam_url if deal_source == "Steam" else "")
+    source_label = f'<a href="{html.escape(resolved_deal_url)}">{safe_source}</a>' if resolved_deal_url else safe_source
+
+    caption = (
+        f"{title_line}\n\n"
+        f"📉 {steamdb_label}: {low_price}\n"
+        f"🔥 Выгоднее — {source_label}: {best_price}"
+    )
+
+    resolved_cover = cover_url.strip()
+    if not resolved_cover and appid > 0:
+        resolved_cover = f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg"
+
+    return caption, resolved_cover or None
+
+
+async def _send_cards(chat_id: str, cards: list[tuple[str, str | None]]) -> None:
+    """Send card messages sequentially with a small delay to avoid Telegram rate limits."""
+    for idx, (card_text, photo_url) in enumerate(cards):
+        await send_telegram_message(chat_id, card_text, photo_url=photo_url)
+        if idx + 1 < len(cards):
+            await asyncio.sleep(0.35)
+
+
 async def build_wishlist_deals_cards() -> list[tuple[str, str | None]]:
     """Return a list of (caption_html, photo_url) cards for /deals."""
     rate_info = await get_kzt_to_rub_rate()
@@ -165,51 +210,66 @@ async def build_wishlist_deals_cards() -> list[tuple[str, str | None]]:
     ]
 
     for d in deals:
-        appid = int(d.get("steam_appid") or 0)
-        name = html.escape(str(d.get("game_name") or ""))
-        steam_url = f"https://store.steampowered.com/app/{appid}/" if appid > 0 else ""
-        steamdb_url = f"https://steamdb.info/app/{appid}/" if appid > 0 else ""
-
-        title_line = f'🎮 <a href="{steam_url}"><b>{name}</b></a>' if steam_url else f"🎮 <b>{name}</b>"
-
-        low_rub = d.get("steamdb_low_rub")
-        low_price = f"<b>{low_rub} ₽</b>" if low_rub is not None else "<b>—</b>"
-        steamdb_label = f'<a href="{steamdb_url}">SteamDB</a>' if steamdb_url else "SteamDB"
-
-        price = d.get("deal_price_rub")
-        deal_price = f"<b>{price} ₽</b>" if price is not None else "<b>—</b>"
-        source = html.escape(str(d.get("deal_source") or "—"))
-        deal_url = str(d.get("deal_url") or "").strip()
-        if not deal_url and d.get("deal_source") == "Steam":
-            deal_url = steam_url
-        source_label = f'<a href="{html.escape(deal_url)}">{source}</a>' if deal_url else source
-
-        caption = (
-            f"{title_line}\n\n"
-            f"📉 {steamdb_label}: {low_price}\n"
-            f"🔥 Выгоднее — {source_label}: {deal_price}"
+        cards.append(
+            _format_deal_card(
+                appid=int(d.get("steam_appid") or 0),
+                name=str(d.get("game_name") or ""),
+                low_rub=d.get("steamdb_low_rub"),
+                deal_price_rub=d.get("deal_price_rub"),
+                deal_source=str(d.get("deal_source") or "—"),
+                deal_url=str(d.get("deal_url") or ""),
+                cover_url=str(d.get("cover_url") or ""),
+            )
         )
 
-        cover_url = str(d.get("cover_url") or "").strip()
-        if not cover_url and appid > 0:
-            cover_url = f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg"
+    return cards
 
-        cards.append((caption, cover_url or None))
 
+def build_wishlist_alert_cards(alerts: list[dict[str, Any]]) -> list[tuple[str, str | None]]:
+    """Return a list of (caption_html, photo_url) cards for wishlist price alerts."""
+    if not alerts:
+        return []
+    cards: list[tuple[str, str | None]] = [
+        (f"💎 <b>Выгодные цены по списку желаемого ({len(alerts)})</b>", None)
+    ]
+    for a in alerts:
+        appid = int(a.get("appid") or 0)
+        steam_rub = a.get("steam_rub")
+        offer = a.get("best_offer")
+
+        candidates: list[tuple[int, str, str]] = []
+        if steam_rub is not None:
+            candidates.append(
+                (int(steam_rub), "Steam", f"https://store.steampowered.com/app/{appid}/" if appid > 0 else "")
+            )
+        if offer and offer.get("price_rub") is not None:
+            candidates.append(
+                (int(offer["price_rub"]), str(offer.get("market") or "—"), str(offer.get("url") or ""))
+            )
+
+        if candidates:
+            best_price, best_source, best_url = min(candidates, key=lambda x: x[0])
+        else:
+            best_price, best_source, best_url = None, "—", ""
+
+        cards.append(
+            _format_deal_card(
+                appid=appid,
+                name=str(a.get("name") or ""),
+                low_rub=a.get("low_rub"),
+                deal_price_rub=best_price,
+                deal_source=best_source,
+                deal_url=best_url,
+                cover_url=str(a.get("cover_url") or ""),
+            )
+        )
     return cards
 
 
 async def notify_wishlist_alerts(alerts: list[dict[str, Any]]) -> None:
     if not alerts or not settings.telegram_chat_id:
         return
-    lines = ["💎 <b>Выгодные цены по списку желаемого:</b>\n"]
-    for a in alerts[:10]:
-        reasons = "; ".join(a["reasons"])
-        line = f"• <b>{html.escape(a['name'])}</b> — {html.escape(reasons)}"
-        if a.get("best_offer"):
-            line += f' (<a href="{html.escape(a["best_offer"]["url"])}">открыть лот</a>)'
-        lines.append(line)
-    await send_telegram_message(settings.telegram_chat_id, "\n".join(lines))
+    await _send_cards(settings.telegram_chat_id, build_wishlist_alert_cards(alerts))
 
 
 def _build_settings_markup() -> tuple[str, dict[str, Any]]:
@@ -263,11 +323,7 @@ async def _handle_message(chat_id: str, text: str) -> None:
         return
 
     if cmd == "/deals" or cmd.startswith("/deals@"):
-        cards = await build_wishlist_deals_cards()
-        for idx, (card_text, photo_url) in enumerate(cards):
-            await send_telegram_message(chat_id, card_text, photo_url=photo_url)
-            if idx + 1 < len(cards):
-                await asyncio.sleep(0.35)
+        await _send_cards(chat_id, await build_wishlist_deals_cards())
         return
 
     if cmd == "/wishlist":
