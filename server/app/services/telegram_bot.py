@@ -10,6 +10,7 @@ from .http_client import make_client
 from .itad import get_kz_historical_low
 from .markets import search_all_markets
 from .steam import get_steam_app_kz, search_steam_games
+from .seed_voiceovers import sync_gameloc_unofficial
 from .voiceover_watcher import check_studio_news
 from .wishlist import check_wishlist_records
 
@@ -281,12 +282,24 @@ async def weekly_scheduler_loop() -> None:
     # Не нагружаем сервер при старте — первая плановая проверка через 6 часов, далее раз в неделю
     await asyncio.sleep(6 * 60 * 60)
     while True:
+        all_events: list[dict[str, Any]] = []
         try:
-            news_res = await check_studio_news()
-            if news_res.get("events"):
-                await notify_voiceover_events(news_res["events"])
+            gl_res = await sync_gameloc_unofficial(max_pages=2, stop_on_existing=True)
+            all_events.extend(gl_res.get("events") or [])
         except Exception:
             pass
+
+        try:
+            news_res = await check_studio_news()
+            all_events.extend(news_res.get("events") or [])
+        except Exception:
+            pass
+
+        if all_events:
+            try:
+                await notify_voiceover_events(all_events[:15])
+            except Exception:
+                pass
 
         try:
             wl_res = await check_wishlist_records()

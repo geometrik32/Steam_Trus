@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 import html as html_lib
 import re
 from typing import Any
@@ -290,3 +291,160 @@ async def seed_from_gameloc() -> dict[str, Any]:
             by_studio[studio_name] = st_added
 
     return {"added": added, "skipped": skipped, "by_studio": by_studio}
+
+
+AI_VOICE_RE = re.compile(r"(нейросет\w*|нейроозвуч\w*|синтез\s+речи|ии[\s-]*озвуч\w*|ai[\s-]*voice)", re.I)
+
+
+def _is_future_voice_date(ghtml: str) -> bool:
+    m = re.search(r"<dt>Дата выхода озвучки</dt>\s*<dd>([^<]+)</dd>", ghtml, re.S)
+    if not m:
+        return False
+    raw = m.group(1).strip()
+    now = datetime.now(timezone.utc)
+    if re.fullmatch(r"\d{4}", raw):
+        return int(raw) > now.year
+    m_dmy = re.fullmatch(r"(\d{2})\.(\d{2})\.(\d{4})", raw)
+    if m_dmy:
+        d, mo, y = int(m_dmy.group(1)), int(m_dmy.group(2)), int(m_dmy.group(3))
+        try:
+            return datetime(y, mo, d, tzinfo=timezone.utc) > now
+        except ValueError:
+            return False
+    return False
+
+
+async def sync_gameloc_unofficial(max_pages: int = 27, stop_on_existing: bool = False) -> dict[str, Any]:
+    """Собирает или обновляет базу всех неофициальных живых озвучек с GameLoc."""
+    added = 0
+    skipped = 0
+    new_events: list[dict[str, Any]] = []
+
+    async with make_client(use_proxy=False, timeout=15.0) as client:
+        for page in range(1, max_pages + 1):
+            try:
+                r = await client.get(f"https://gameloc.ru/games?official=0&sort=new&page={page}")
+                if r.status_code != 200:
+                    break
+            except Exception:
+                break
+
+            cards = re.findall(
+                r'<a class="poster-card" href="(/games/[^"]+)">(.*?)</a>',
+                r.text,
+                re.S,
+            )
+            if not cards:
+                break
+
+            page_new = 0
+            for game_path, card_html in cards:
+                if "· Текст" in card_html:
+                    skipped += 1
+                    continue
+
+                title_m = re.search(r'<div class="poster-title">(.*?)</div>', card_html, re.S)
+                if not title_m:
+                    continue
+                title = html_lib.unescape(TAG_RE.sub("", title_m.group(1))).strip()
+                if not title:
+                    continue
+
+                img_m = re.search(r'<img src="([^"]+)"', card_html)
+                gameloc_cover = f"https://gameloc.ru{img_m.group(1)}" if img_m and img_m.group(1).startswith("/") else ""
+                game_page_url = f"https://gameloc.ru{game_path}"
+
+                try:
+                    gr = await client.get(game_page_url)
+                    if gr.status_code != 200:
+                        continue
+                    ghtml = gr.text
+                except Exception:
+                    continue
+
+                if AI_VOICE_RE.search(ghtml):
+                    skipped += 1
+                    continue
+
+                has_voice = (
+                    "Дата выхода озвучки" in ghtml
+                    or "Актёры озвучивания" in ghtml
+                    or "Команда озвучания" in ghtml
+                )
+                if not has_voice:
+                    skipped += 1
+                    continue
+
+                dl_m = re.search(r'href="(https?://[^"]+)"[^>]*>\s*Скачать русификатор', ghtml)
+                download_url = dl_m.group(1) if dl_m else game_page_url
+                is_future = _is_future_voice_date(ghtml)
+                status = "released" if (dl_m or ("Дата выхода озвучки" in ghtml and not is_future)) else "in_progress"
+
+                # Ищем студии на странице игры
+                studio_chips = re.findall(
+                    r'<a class="chip" href="/studios/[^"]+">\s*(?:<img[^>]+>\s*)?([^<\n]+)',
+                    ghtml,
+                )
+                studio_names = [html_lib.unescape(s).strip() for s in studio_chips if s.strip()]
+                if not studio_names:
+                    studio_names = ["Сообщество"]
+
+                try:
+                    matches = await search_steam_games(title, limit=6)
+                    game = pick_best_steam_match(title, matches)
+                    if game:
+                        appid = int(game["appid"])
+                        game_name = str(game["name"])
+                        cover_url = await _resolve_cover_url(client, appid, gameloc_cover)
+                    else:
+                        appid = -(abs(hash(game_path)) % 1000000 + 10000)
+                        game_name = title
+                        cover_url = gameloc_cover
+
+                    now_iso = utc_now_iso()
+                    for st_name in studio_names:
+                        with get_conn() as conn:
+                            conn.execute(
+                                """
+                                INSERT OR IGNORE INTO studios (name, website_url, telegram_channel, active, created_at)
+                                VALUES (?, '', '', 1, ?)
+                                """,
+                                (st_name, now_iso),
+                            )
+                            st_row = conn.execute("SELECT id FROM studios WHERE name = ?", (st_name,)).fetchone()
+                            if not st_row:
+                                continue
+                            st_id = int(st_row["id"])
+                            exists = conn.execute(
+                                "SELECT id FROM voiceovers WHERE steam_appid = ? AND studio_id = ?",
+                                (appid, st_id),
+                            ).fetchone()
+                            if exists:
+                                continue
+                            conn.execute(
+                                """
+                                INSERT INTO voiceovers (steam_appid, game_name, studio_id, status, download_url, cover_url, notes, updated_at)
+                                VALUES (?, ?, ?, ?, ?, ?, '', ?)
+                                """,
+                                (appid, game_name, st_id, status, download_url, cover_url, now_iso),
+                            )
+                            added += 1
+                            page_new += 1
+                            new_events.append(
+                                {
+                                    "appid": appid,
+                                    "game_name": game_name,
+                                    "studio_name": st_name,
+                                    "status": status,
+                                    "download_url": download_url,
+                                }
+                            )
+                    await asyncio.sleep(0.06)
+                except Exception:
+                    skipped += 1
+                    continue
+
+            if stop_on_existing and page_new == 0:
+                break
+
+    return {"added": added, "skipped": skipped, "events": new_events}
