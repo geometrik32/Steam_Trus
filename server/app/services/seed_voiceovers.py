@@ -162,3 +162,131 @@ async def seed_from_coolgames() -> dict[str, Any]:
             continue
 
     return {"studio": "COOL-GAMES", "total": len(seen), "added": added, "skipped": skipped}
+
+
+GAMELOC_STUDIO_SLUGS = {
+    "Mechanics VoiceOver": "mechanics-voiceover",
+    "COOL-GAMES": "cool-games",
+    "CGInfo": "cginfo",
+    "ElikaStudio": "elikastudio",
+    "Designer Team": "designer-team",
+    "The Bullfinch Team": "the-bullfinch-team",
+    "Piligrim Voice": "piligrim-voice",
+    "VoicePlay": "voiceplay",
+    "Chpok Street": "chpok-street",
+    "Team Raccoon": "team-raccoon",
+    "SHIZA Project": "shiza-project",
+    "Eloquence Studio": "eloquence-studio",
+    "NikiStudio": "nikistudio",
+    "Dark Sonic & Co.": "dark-sonic-co",
+    "KrakenVO": "krakenvo",
+    "FreedomHellVOICE": "freedomhellvoice",
+    "LapkiDub Studio": "lapkidub-studio",
+    "Saint-Sound": "saint-sound",
+    "What If?": "what-if",
+}
+
+
+async def seed_from_gameloc() -> dict[str, Any]:
+    """Собирает полную историю озвучек для студий из каталога GameLoc (без текстовых переводов)."""
+    with get_conn() as conn:
+        studio_rows = {
+            r["name"]: int(r["id"])
+            for r in conn.execute("SELECT id, name FROM studios WHERE active = 1").fetchall()
+        }
+
+    added = 0
+    skipped = 0
+    by_studio: dict[str, int] = {}
+
+    async with make_client(use_proxy=False, timeout=15.0) as client:
+        for studio_name, slug in GAMELOC_STUDIO_SLUGS.items():
+            studio_id = studio_rows.get(studio_name)
+            if not studio_id:
+                continue
+
+            try:
+                r = await client.get(f"https://gameloc.ru/studios/{slug}")
+                if r.status_code != 200:
+                    continue
+            except Exception:
+                continue
+
+            # Карточки игр на странице студии
+            cards = re.findall(
+                r'<a class="poster-card" href="(/games/[^"]+)">(.*?)</a>',
+                r.text,
+                re.S,
+            )
+            st_added = 0
+            for game_path, card_html in cards:
+                # Отсекаем чисто текстовые переводы сразу по карточке
+                if "· Текст" in card_html:
+                    skipped += 1
+                    continue
+
+                title_m = re.search(r'<div class="poster-title">(.*?)</div>', card_html, re.S)
+                if not title_m:
+                    continue
+                title = html_lib.unescape(TAG_RE.sub("", title_m.group(1))).strip()
+                if not title:
+                    continue
+
+                img_m = re.search(r'<img src="([^"]+)"', card_html)
+                gameloc_cover = f"https://gameloc.ru{img_m.group(1)}" if img_m and img_m.group(1).startswith("/") else ""
+                game_page_url = f"https://gameloc.ru{game_path}"
+
+                try:
+                    gr = await client.get(game_page_url)
+                    if gr.status_code != 200:
+                        continue
+                    ghtml = gr.text
+                except Exception:
+                    continue
+
+                # Проверяем, что это именно озвучка (дата выхода озвучки или актёры озвучивания)
+                has_voice = (
+                    "Дата выхода озвучки" in ghtml
+                    or "Актёры озвучивания" in ghtml
+                    or "Команда озвучания" in ghtml
+                    or "Озвучивание" in ghtml
+                )
+                if not has_voice:
+                    skipped += 1
+                    continue
+
+                dl_m = re.search(r'href="(https?://[^"]+)"[^>]*>\s*Скачать русификатор', ghtml)
+                download_url = dl_m.group(1) if dl_m else game_page_url
+                status = "released" if (dl_m or "Дата выхода озвучки" in ghtml) else "in_progress"
+
+                try:
+                    matches = await search_steam_games(title, limit=6)
+                    game = pick_best_steam_match(title, matches)
+                    if game:
+                        appid = int(game["appid"])
+                        game_name = str(game["name"])
+                        cover_url = await _resolve_cover_url(client, appid, gameloc_cover)
+                    else:
+                        appid = -(abs(hash(game_path)) % 1000000 + 10000)
+                        game_name = title
+                        cover_url = gameloc_cover
+
+                    with get_conn() as conn:
+                        conn.execute(
+                            """
+                            INSERT INTO voiceovers (steam_appid, game_name, studio_id, status, download_url, cover_url, notes, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?, '', ?)
+                            ON CONFLICT(steam_appid, studio_id) DO NOTHING
+                            """,
+                            (appid, game_name, studio_id, status, download_url, cover_url, utc_now_iso()),
+                        )
+                    added += 1
+                    st_added += 1
+                    await asyncio.sleep(0.08)
+                except Exception:
+                    skipped += 1
+                    continue
+
+            by_studio[studio_name] = st_added
+
+    return {"added": added, "skipped": skipped, "by_studio": by_studio}

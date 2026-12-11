@@ -29,9 +29,9 @@ STARTER_STUDIOS = [
     ("Piligrim Voice", "https://vk.com/piligrim_voice", "PiligrimVoice", 1),
     ("VoicePlay", "https://vk.com/voiceplay_games", "voiceplay_studios", 1),
     ("Chpok Street", "https://vk.com/chpok_street", "cpok_street", 1),
-    ("Inter-Voice", "https://vk.com/inter_voice", "Inter_Voice_ru", 1),
-    ("Team Raccoon", "https://vk.com/teamraccoon", "rg_mvo", 1),
-    ("SHIZA Project", "https://shizaproject.com/", "shizaproject", 1),
+    ("Inter-Voice", "https://vk.com/inter_voice", "", 1),
+    ("Team Raccoon", "https://vk.com/teamraccoon", "", 1),
+    ("SHIZA Project", "https://shizaproject.com/", "", 1),
     ("Реплика", "", "", 1),
     ("Eloquence Studio", "https://eloquence-studio.ru/", "", 1),
     ("Voice of Folk", "https://vk.com/club228769189", "", 1),
@@ -133,6 +133,9 @@ def init_db() -> None:
 
         for name in REMOVE_STUDIOS:
             conn.execute("DELETE FROM studios WHERE name = ?", (name,))
+
+        # Убираем неверные/дублирующие Telegram-каналы у существующих студий
+        conn.execute("UPDATE studios SET telegram_channel = '' WHERE name IN ('Team Raccoon', 'Inter-Voice', 'SHIZA Project') AND telegram_channel IN ('rg_mvo', 'Inter_Voice_ru', 'shizaproject')")
 
         for name, website, tg, active in STARTER_STUDIOS:
             conn.execute(

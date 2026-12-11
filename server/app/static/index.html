@@ -315,15 +315,36 @@
       if ($('voStudio').value) params.set('studio_id', $('voStudio').value);
       if ($('voStatus').value) params.set('status', $('voStatus').value);
       const res = await fetch('/api/voiceovers?' + params.toString());
-      const items = await res.json();
+      const rawItems = await res.json();
       const grid = $('voGrid');
-      if (!items.length) {
+      if (!rawItems.length) {
         grid.innerHTML = '<div class="empty" style="grid-column:1/-1;">Пока каталог пуст — добавим сюда твои студии и озвучки, как только соберём список студий.</div>';
         return;
       }
+
+      // Объединяем соавторов: если одну игру озвучивали несколько студий, показываем одну карточку
+      const grouped = new Map();
+      for (const v of rawItems) {
+        const key = v.steam_appid > 0 ? `app:${v.steam_appid}` : `name:${v.game_name.toLowerCase()}`;
+        if (!grouped.has(key)) {
+          grouped.set(key, { ...v, studios: [v.studio_name] });
+        } else {
+          const existing = grouped.get(key);
+          if (!existing.studios.includes(v.studio_name)) {
+            existing.studios.push(v.studio_name);
+          }
+          if (v.status === 'released' && existing.status !== 'released') {
+            existing.status = 'released';
+            if (v.download_url) existing.download_url = v.download_url;
+          }
+        }
+      }
+      const items = Array.from(grouped.values());
+
       grid.innerHTML = items.map(v => {
         const isReleased = v.status === 'released';
         const btnLabel = isReleased ? 'Скачать' : 'Открыть';
+        const studiosText = v.studios.join(', ');
         const imgSrc = v.cover_url || (v.steam_appid > 0
           ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${v.steam_appid}/header.jpg`
           : '');
@@ -338,7 +359,7 @@
           </div>
           <div class="card-body">
             <div class="card-title-wrap"><span class="card-title-inner" title="${v.game_name}">${v.game_name}</span></div>
-            <div class="meta">Студия: ${v.studio_name}</div>
+            <div class="meta">Студия: ${studiosText}</div>
             <div class="links">
               ${v.download_url ? `<a class="link-btn ${isReleased ? 'primary' : ''}" href="${v.download_url}" target="_blank">${btnLabel}</a>` : ''}
               ${v.steam_appid > 0 ? `<a class="link-btn" href="https://store.steampowered.com/app/${v.steam_appid}/" target="_blank">Steam</a>` : ''}
