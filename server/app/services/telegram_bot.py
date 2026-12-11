@@ -10,7 +10,7 @@ from .http_client import make_client
 from .itad import get_kz_historical_low
 from .markets import search_all_markets
 from .steam import get_steam_app_kz, search_steam_games
-from .seed_voiceovers import sync_gameloc_unofficial
+from .seed_voiceovers import seed_from_stopgame, sync_gameloc_unofficial
 from .voiceover_watcher import check_studio_news
 from .wishlist import check_wishlist_records
 
@@ -286,6 +286,11 @@ async def weekly_scheduler_loop() -> None:
         try:
             gl_res = await sync_gameloc_unofficial(max_pages=2, stop_on_existing=True)
             all_events.extend(gl_res.get("events") or [])
+        except Exception:
+            pass
+
+        try:
+            await seed_from_stopgame(26346, "StopGame (фанатская)", check_missing_steam_audio=False, max_pages=1)
         except Exception:
             pass
 

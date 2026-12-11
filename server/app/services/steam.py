@@ -54,6 +54,9 @@ async def get_steam_app_kz(appid: int) -> dict[str, Any] | None:
         "initial_kzt": initial_kzt,
         "discount_percent": int(po.get("discount_percent", 0)),
         "final_formatted": po.get("final_formatted") or ("Бесплатно" if is_free else "Нет цены"),
+        "has_russian_audio": bool(
+            re.search(r"(?:русский|russian)\s*<strong>\*</strong>", data.get("supported_languages") or "", re.I)
+        ),
         "store_url": f"https://store.steampowered.com/app/{appid}/",
         "steamdb_url": f"https://steamdb.info/app/{appid}/",
     }

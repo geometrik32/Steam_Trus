@@ -448,3 +448,106 @@ async def sync_gameloc_unofficial(max_pages: int = 27, stop_on_existing: bool = 
                 break
 
     return {"added": added, "skipped": skipped, "events": new_events}
+
+
+async def seed_from_stopgame(
+    compilation_id: int,
+    studio_name: str,
+    *,
+    check_missing_steam_audio: bool = False,
+    max_pages: int = 70,
+) -> dict[str, Any]:
+    """Загружает подборку игр со StopGame. Если check_missing_steam_audio=True, берёт только те, где в Steam нет русской озвучки."""
+    now_iso = utc_now_iso()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO studios (name, website_url, telegram_channel, active, created_at)
+            VALUES (?, ?, '', 1, ?)
+            """,
+            (studio_name, f"https://stopgame.ru/games/compilation/{compilation_id}", now_iso),
+        )
+        studio_id = int(conn.execute("SELECT id FROM studios WHERE name = ?", (studio_name,)).fetchone()["id"])
+
+    added = 0
+    skipped = 0
+    seen_slugs: set[str] = set()
+
+    async with make_client(use_proxy=False, timeout=15.0) as client:
+        for page in range(1, max_pages + 1):
+            url = (
+                f"https://stopgame.ru/games/compilation/{compilation_id}"
+                if page == 1
+                else f"https://stopgame.ru/games/compilation/{compilation_id}/p{page}"
+            )
+            try:
+                r = await client.get(url)
+                if r.status_code != 200:
+                    break
+            except Exception:
+                break
+
+            cards = re.findall(r'href="/game/([^"]+)"[^>]*title="([^"]+)"', r.text)
+            if not cards:
+                break
+
+            page_unique = 0
+            for slug, raw_title in cards:
+                if slug in seen_slugs:
+                    continue
+                seen_slugs.add(slug)
+                page_unique += 1
+                title = html_lib.unescape(raw_title).strip()
+                if not title:
+                    continue
+
+                try:
+                    matches = await search_steam_games(title, limit=6)
+                    game = pick_best_steam_match(title, matches)
+                    if not game:
+                        skipped += 1
+                        continue
+                    appid = int(game["appid"])
+
+                    # Если игра уже есть в нашей базе от любой другой студии — не дублируем
+                    with get_conn() as conn:
+                        already = conn.execute(
+                            "SELECT id FROM voiceovers WHERE steam_appid = ?",
+                            (appid,),
+                        ).fetchone()
+                    if already:
+                        skipped += 1
+                        continue
+
+                    if check_missing_steam_audio:
+                        details = await get_steam_app_kz(appid)
+                        if not details or details.get("has_russian_audio"):
+                            skipped += 1
+                            continue
+
+                    cover_url = await _resolve_cover_url(client, appid, "")
+                    game_url = f"https://stopgame.ru/game/{slug}"
+                    with get_conn() as conn:
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO voiceovers (steam_appid, game_name, studio_id, status, download_url, cover_url, notes, updated_at)
+                            VALUES (?, ?, ?, 'released', ?, ?, '', ?)
+                            """,
+                            (appid, str(game["name"]), studio_id, game_url, cover_url, utc_now_iso()),
+                        )
+                    added += 1
+                    await asyncio.sleep(0.08)
+                except Exception:
+                    skipped += 1
+                    continue
+
+            if page_unique == 0:
+                break
+
+    return {
+        "compilation_id": compilation_id,
+        "studio": studio_name,
+        "seen": len(seen_slugs),
+        "added": added,
+        "skipped": skipped,
+    }

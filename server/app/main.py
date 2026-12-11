@@ -14,7 +14,12 @@ from .services.http_client import make_client
 from .services.itad import get_kz_historical_low
 from .services.markets import search_all_markets
 from .services.steam import fetch_steam_app_languages, get_steam_app_kz, search_steam_games
-from .services.seed_voiceovers import seed_from_coolgames, seed_from_gameloc, seed_from_gamesvoice
+from .services.seed_voiceovers import (
+    seed_from_coolgames,
+    seed_from_gameloc,
+    seed_from_gamesvoice,
+    seed_from_stopgame,
+)
 from .services.telegram_bot import (
     notify_voiceover_events,
     notify_wishlist_alerts,
@@ -380,6 +385,13 @@ async def trigger_seed_telegram():
 @app.post("/api/tasks/seed-gameloc")
 async def trigger_seed_gameloc():
     return await seed_from_gameloc()
+
+
+@app.post("/api/tasks/seed-stopgame")
+async def trigger_seed_stopgame():
+    fan = await seed_from_stopgame(26346, "StopGame (фанатская)", check_missing_steam_audio=False, max_pages=15)
+    off = await seed_from_stopgame(5365, "Официальная (вне Steam)", check_missing_steam_audio=True, max_pages=65)
+    return {"fan": fan, "official_missing_in_steam": off}
 
 
 @app.post("/api/library/voiceovers")
