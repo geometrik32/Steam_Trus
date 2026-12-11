@@ -76,7 +76,7 @@ EXCEPT_RU_RE = re.compile(r"(кроме\s*(рф|росси)|except\s*ru|без\s
 
 # Признаки неподходящего региона (если явно указано "только X" без KZ/CIS/Global/Мир)
 KZ_FRIENDLY_RE = re.compile(
-    r"(кз|kz|казахстан|kazakhstan|снг|cis|мир|world|global|row|region\s*free|весь\s*мир|all\s*region)",
+    r"(кз|kz|казахстан|kazakhstan|снг|cis|мир|world|global|row|region\s*free|весь\s*мир|все\s*страны|all\s*region)",
     re.IGNORECASE,
 )
 
@@ -94,6 +94,12 @@ NOISE_TOKENS = {
     "скидка", "бонус", "кроме", "без", "для", "все", "all", "regions", "на",
     "аккаунт", "ваш", "отправка", "ботом", "бот", "24",
 }
+
+
+def _clean_search_query(game_name: str) -> str:
+    """Убирает символы торговых марок (™, ®, ©) и двоеточия, мешающие поиску на маркетплейсах."""
+    cleaned = re.sub(r"[™®©:]+", " ", game_name)
+    return " ".join(cleaned.split())
 
 
 def _normalize_tokens(text: str) -> list[str]:
@@ -166,7 +172,8 @@ def _detect_offer_kind(title: str, content_type_id: int | None = None) -> str:
 
 
 async def search_plati(game_name: str, limit: int = 8) -> list[dict[str, Any]]:
-    query = f"{game_name} steam"
+    clean_name = _clean_search_query(game_name)
+    query = f"{clean_name} steam"
     url = f"https://plati.io/api/search.ashx?query={quote(query)}&pagesize=35&response=json"
 
     async with make_client(use_proxy=False, timeout=12.0) as client:
@@ -212,7 +219,8 @@ async def search_plati(game_name: str, limit: int = 8) -> list[dict[str, Any]]:
 
 
 async def search_ggsel(game_name: str, limit: int = 8) -> list[dict[str, Any]]:
-    url = f"https://ggsel.net/search/{quote(game_name)}"
+    clean_name = _clean_search_query(game_name)
+    url = f"https://ggsel.net/search/{quote(clean_name)}"
     async with make_client(use_proxy=False, timeout=12.0) as client:
         resp = await client.get(url)
         resp.raise_for_status()

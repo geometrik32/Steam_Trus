@@ -486,10 +486,15 @@
         const d = await fetchJson(`/api/prices/${appid}`);
         const low = d.historical_low || {};
         const offers = (d.markets && d.markets.offers) || [];
+        const marketErrors = (d.markets && d.markets.errors) || [];
 
         const lowText = low.available
           ? `${low.low_rub != null ? `<strong style="color:#fff;">${low.low_rub.toLocaleString('ru-RU')} ₽</strong> ` : ''}${low.low_kzt != null ? `<span class="sh-sub">(${low.low_kzt.toLocaleString('ru-RU')} ₸)</span>` : ''}${low.cut_percent != null ? ` · макс. скидка <strong style="color:#a4d007;">-${low.cut_percent}%</strong>` : ''}`
           : `<span class="sh-sub">${low.note || 'Нет данных'}</span>`;
+
+        const errorsHtml = marketErrors.length
+          ? `<div class="sh-sub" style="margin-top:6px;color:#e5c07b;">Не удалось опросить: ${marketErrors.join('; ')}</div>`
+          : '';
 
         const offersHtml = offers.length
           ? offers.map((o) => `
@@ -511,7 +516,7 @@
           <div style="margin-top:10px;">
             Исторический минимум SteamDB (KZ): ${lowText}
           </div>
-          <div class="sh-offers">${offersHtml}</div>
+          <div class="sh-offers">${offersHtml}${errorsHtml}</div>
         `;
 
         const priceEls = Array.from(resultEl.querySelectorAll('.sh-offer-price'));
