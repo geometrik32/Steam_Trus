@@ -5,7 +5,7 @@ from ..config import settings
 from ..db import get_conn, utc_now_iso
 from .cbr import convert_kzt_to_rub, get_kzt_to_rub_rate
 from .http_client import make_client
-from .itad import get_kz_historical_low
+from .itad import get_kz_historical_lows_batch
 from .markets import search_all_markets
 from .steam import get_steam_app_kz, resolve_steam_header_image
 
@@ -46,17 +46,28 @@ async def check_wishlist_records() -> dict[str, Any]:
     alerts: list[dict[str, Any]] = []
     checked = 0
 
+    steam_entries: list[tuple[int, dict[str, Any]]] = []
     for appid in appids:
         try:
             steam_info = await get_steam_app_kz(appid)
             if not steam_info or steam_info.get("is_free") or steam_info.get("final_kzt") is None:
                 continue
-            checked += 1
+            steam_entries.append((appid, steam_info))
+            await asyncio.sleep(0.25)
+        except Exception:
+            continue
 
-            try:
-                itad_low = await get_kz_historical_low(appid, initial_kzt=steam_info.get("initial_kzt"))
-            except Exception:
-                itad_low = {}
+    try:
+        itad_lows = await get_kz_historical_lows_batch(
+            [(appid, info.get("initial_kzt")) for appid, info in steam_entries]
+        )
+    except Exception:
+        itad_lows = {}
+
+    for appid, steam_info in steam_entries:
+        try:
+            checked += 1
+            itad_low = itad_lows.get(appid) or {}
 
             try:
                 markets = await search_all_markets(steam_info["name"], per_market_limit=3)
@@ -66,7 +77,6 @@ async def check_wishlist_records() -> dict[str, Any]:
             cur_kzt = float(steam_info["final_kzt"])
             cur_rub = convert_kzt_to_rub(cur_kzt, eff_rate)
             low_kzt = float(itad_low["low_kzt"]) if itad_low.get("low_kzt") is not None else None
-            low_rub = convert_kzt_to_rub(low_kzt, eff_rate) if low_kzt is not None else None
 
             best_plati = markets.get("best_plati_rub")
             best_ggsel = markets.get("best_ggsel_rub")
@@ -80,14 +90,22 @@ async def check_wishlist_records() -> dict[str, Any]:
                 ).fetchone()
 
                 prev_steam_kzt = prev["best_steam_kzt"] if prev else None
+                prev_itad_kzt = float(prev["itad_low_kzt"]) if prev and prev["itad_low_kzt"] is not None else None
                 prev_plati = prev["best_plati_rub"] if prev else None
                 prev_ggsel = prev["best_ggsel_rub"] if prev else None
                 last_notified_rub = prev["last_notified_price_rub"] if prev else None
 
+                effective_low_kzt = low_kzt if low_kzt is not None else prev_itad_kzt
+                low_rub = convert_kzt_to_rub(effective_low_kzt, eff_rate) if effective_low_kzt is not None else None
+
                 reasons: list[str] = []
 
                 # 1. Проверка исторического минимума Steam (KZ)
-                if low_kzt is not None and steam_info["discount_percent"] > 0 and cur_kzt <= low_kzt * 1.02:
+                if (
+                    effective_low_kzt is not None
+                    and steam_info["discount_percent"] > 0
+                    and cur_kzt <= effective_low_kzt * 1.02
+                ):
                     if last_notified_rub is None or cur_rub < last_notified_rub:
                         reasons.append(f"Steam повторил/пробил минимум ({int(cur_kzt)} ₸ / ~{cur_rub} ₽)")
 
@@ -135,7 +153,7 @@ async def check_wishlist_records() -> dict[str, Any]:
                         game_name = excluded.game_name,
                         best_steam_kzt = excluded.best_steam_kzt,
                         best_steam_rub = excluded.best_steam_rub,
-                        itad_low_kzt = excluded.itad_low_kzt,
+                        itad_low_kzt = COALESCE(excluded.itad_low_kzt, wishlist_price_history.itad_low_kzt),
                         best_plati_rub = excluded.best_plati_rub,
                         best_ggsel_rub = excluded.best_ggsel_rub,
                         current_steam_kzt = excluded.current_steam_kzt,

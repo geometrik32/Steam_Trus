@@ -129,6 +129,12 @@ def init_db() -> None:
                 status TEXT NOT NULL DEFAULT 'ok',
                 checked_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS itad_game_cache (
+                steam_appid INTEGER PRIMARY KEY,
+                itad_id TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             """
         )
 
