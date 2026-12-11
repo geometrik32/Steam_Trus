@@ -15,9 +15,10 @@
       const list = await res.json();
       const map = new Map();
       for (const item of list) {
-        if (!item.steam_appid || item.steam_appid <= 0) continue;
-        if (!map.has(item.steam_appid)) map.set(item.steam_appid, []);
-        map.get(item.steam_appid).push(item);
+        const appid = Number(item && item.steam_appid);
+        if (!appid || appid <= 0) continue;
+        if (!map.has(appid)) map.set(appid, []);
+        map.get(appid).push(item);
       }
       voiceoversByApp = map;
       lastFetchTs = Date.now();
@@ -27,8 +28,8 @@
     return voiceoversByApp;
   }
 
-  function getOwnedAppIds() {
-    const ownedIds = new Set();
+  function getOwnedAppsMap() {
+    const ownedMap = new Map();
     const cs = window.collectionStore;
     if (cs && cs.allAppsCollection) {
       const col = cs.allAppsCollection;
@@ -36,42 +37,67 @@
       for (const src of sources) {
         if (!src) continue;
         try {
-          if (typeof src.keys === 'function' && src instanceof Map) {
-            for (const k of src.keys()) if (Number(k) > 0) ownedIds.add(Number(k));
+          if (typeof src.entries === 'function' && src instanceof Map) {
+            for (const [k, v] of src.entries()) {
+              const id = Number(k);
+              if (id > 0 && !ownedMap.has(id)) {
+                ownedMap.set(id, v && typeof v === 'object' ? v : { appid: id });
+              }
+            }
           } else if (typeof src.values === 'function') {
             for (const v of src.values()) {
               const id = Number(v && (v.appid || v.m_appId || v));
-              if (id > 0) ownedIds.add(id);
+              if (id > 0 && !ownedMap.has(id)) {
+                ownedMap.set(id, v && typeof v === 'object' ? v : { appid: id });
+              }
             }
           } else if (Array.isArray(src)) {
             for (const v of src) {
               const id = Number(v && (v.appid || v.m_appId || v));
-              if (id > 0) ownedIds.add(id);
+              if (id > 0 && !ownedMap.has(id)) {
+                ownedMap.set(id, v && typeof v === 'object' ? v : { appid: id });
+              }
             }
           }
         } catch (_) {}
       }
     }
-    if (!ownedIds.size && window.appStore && window.appStore.m_mapApps) {
+    if (!ownedMap.size && window.appStore && window.appStore.m_mapApps) {
       try {
         for (const [k, app] of window.appStore.m_mapApps.entries()) {
           if (app && typeof app.BIsOwned === 'function' ? app.BIsOwned() : true) {
-            if (Number(k) > 0) ownedIds.add(Number(k));
+            const id = Number(k);
+            if (id > 0) ownedMap.set(id, app);
           }
         }
       } catch (_) {}
     }
-    return ownedIds;
+    return ownedMap;
+  }
+
+  function resolveAppOverview(appid, ownedMap) {
+    try {
+      if (window.appStore && typeof window.appStore.GetAppOverviewByAppID === 'function') {
+        const ov = window.appStore.GetAppOverviewByAppID(appid);
+        if (ov) return ov;
+      }
+    } catch (_) {}
+    const fromOwned = ownedMap && ownedMap.get(appid);
+    if (fromOwned && typeof fromOwned === 'object' && fromOwned.appid) return fromOwned;
+    return { appid };
   }
 
   // --- 1. Автообновление двух коллекций: «Русская озвучка» и «Фанатская озвучка» ---
-  async function syncCollectionByName(collectionName, targetAppIds) {
+  async function syncCollectionByName(collectionName, targetAppIds, ownedMap) {
     const cs = window.collectionStore;
     if (!cs || !cs.userCollections || !targetAppIds.length) return;
 
-    let col = cs.userCollections.find(
-      (c) => c && c.strName && c.strName.toLowerCase() === collectionName.toLowerCase()
-    );
+    const lower = collectionName.toLowerCase();
+    let col = cs.userCollections.find((c) => {
+      if (!c) return false;
+      const name = (c.displayName || c.strName || '').toLowerCase();
+      return name === lower;
+    });
 
     try {
       if (!col && typeof cs.NewUnsavedCollection === 'function') {
@@ -89,42 +115,45 @@
         for (const k of col.m_rgApps) currentSet.add(Number(k));
       }
 
-      const toAdd = targetAppIds.filter((id) => !currentSet.has(id));
-      console.error(`[SteamHub] collection "${collectionName}": current=${currentSet.size}, target=${targetAppIds.length}, toAdd=${toAdd.length}`);
-      if (!toAdd.length) return;
+      const toAddIds = targetAppIds.filter((id) => !currentSet.has(id));
+      console.error(`[SteamHub] collection "${collectionName}": current=${currentSet.size}, target=${targetAppIds.length}, toAdd=${toAddIds.length}`);
+      if (!toAddIds.length) return;
+
+      // В Steam sp.js метод DragDropCollection.AddApps(Z) читает Q.appid у каждого элемента Z!
+      const toAddOverviews = toAddIds.map((id) => resolveAppOverview(id, ownedMap));
 
       if (typeof col.AsDragDropCollection === 'function') {
         const ddc = col.AsDragDropCollection();
         if (ddc && typeof ddc.AddApps === 'function') {
-          ddc.AddApps(toAdd);
+          ddc.AddApps(toAddOverviews);
         } else {
           console.error('[SteamHub] AddApps missing on ddc');
         }
-      } else if (typeof cs.AddAppsToCollection === 'function') {
-        cs.AddAppsToCollection(col.id, toAdd);
+      } else if (typeof cs.AddOrRemoveApp === 'function' && col.id) {
+        cs.AddOrRemoveApp(toAddIds, true, col.id);
       }
 
       if (typeof col.Save === 'function') {
         await col.Save();
-        console.error(`[SteamHub] saved "${collectionName}"`);
       }
+      const afterSize = col.apps && typeof col.apps.size === 'number' ? col.apps.size : -1;
+      console.error(`[SteamHub] saved "${collectionName}": afterSize=${afterSize}`);
     } catch (e) {
       console.error('[SteamHub] Collection sync error:', collectionName, e);
     }
   }
 
-  let collectionsSyncedOnce = false;
   async function syncCollections() {
-    const ownedIds = getOwnedAppIds();
+    const ownedMap = getOwnedAppsMap();
     const map = await loadVoiceoversMap();
-    console.error(`[SteamHub] syncCollections check: owned=${ownedIds.size}, voiceovers=${map.size}`);
-    if (!ownedIds.size || !map.size) return false;
+    console.error(`[SteamHub] syncCollections check: owned=${ownedMap.size}, voiceovers=${map.size}`);
+    if (!ownedMap.size || !map.size) return false;
 
     const rusIds = [];
     const fanIds = [];
 
     for (const [appid, entries] of map.entries()) {
-      if (!ownedIds.has(appid)) continue;
+      if (!ownedMap.has(appid)) continue;
       const released = entries.filter((e) => e.status === 'released');
       if (!released.length) continue;
 
@@ -133,13 +162,12 @@
       if (hasFan) fanIds.push(appid);
     }
 
-    await syncCollectionByName('Русская озвучка', rusIds);
-    await syncCollectionByName('Фанатская озвучка', fanIds);
-    collectionsSyncedOnce = true;
+    await syncCollectionByName('Русская озвучка', rusIds, ownedMap);
+    await syncCollectionByName('Фанатская озвучка', fanIds, ownedMap);
     return true;
   }
 
-  // --- 2. Компактная плашка в шапке игры в Библиотеке Steam (слева от ⚙ ℹ ♥) ---
+  // --- 2. Компактная плашка в шапке игры в Библиотеке Steam (слева от ⚙ 🎮 ℹ ♥) ---
   function injectLibStyles(doc) {
     if (doc.getElementById('sh-lib-styles')) return;
     const st = doc.createElement('style');
@@ -148,50 +176,73 @@
       .sh-lib-pill {
         display: inline-flex;
         align-items: center;
-        gap: 5px;
-        height: 30px;
-        padding: 0 11px;
+        justify-content: center;
+        gap: 6px;
+        height: 32px;
+        padding: 0 12px;
         margin-right: 8px;
-        border-radius: 3px;
+        border-radius: 2px;
         font-family: "Motiva Sans", Arial, sans-serif;
         font-size: 12px;
         font-weight: 600;
+        letter-spacing: 0.02em;
         cursor: pointer;
         border: 1px solid rgba(255,255,255,0.16);
-        transition: filter 0.15s;
+        transition: filter 0.15s ease, background 0.15s ease;
         white-space: nowrap;
         flex-shrink: 0;
+        box-sizing: border-box;
+        align-self: center;
       }
-      .sh-lib-pill:hover { filter: brightness(1.15); }
+      .sh-lib-pill:hover { filter: brightness(1.18); }
       .sh-lib-pill.released {
-        background: rgba(76, 135, 34, 0.55);
-        border-color: rgba(164, 208, 7, 0.55);
+        background: rgba(76, 135, 34, 0.58);
+        border-color: rgba(164, 208, 7, 0.58);
         color: #d2efa9;
       }
       .sh-lib-pill.in_progress {
-        background: rgba(165, 118, 28, 0.5);
-        border-color: rgba(245, 185, 66, 0.55);
+        background: rgba(165, 118, 28, 0.52);
+        border-color: rgba(245, 185, 66, 0.58);
         color: #ffefc7;
       }
     `;
     doc.head.appendChild(st);
   }
 
+  function getCurrentLibraryAppIdFromRouter() {
+    try {
+      const bm = window.MainWindowBrowserManager;
+      const paths = [
+        bm && bm.m_lastLocation && bm.m_lastLocation.pathname,
+        bm && bm.m_history && bm.m_history.location && bm.m_history.location.pathname,
+      ];
+      for (const p of paths) {
+        if (typeof p === 'string') {
+          const m = p.match(/\/library\/app\/(\d+)/i);
+          if (m) return parseInt(m[1], 10);
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   function detectAppIdInLibDoc(doc) {
+    const routerId = getCurrentLibraryAppIdFromRouter();
+    if (routerId) return routerId;
+
     try {
       const href = doc.location ? doc.location.href : '';
-      const hm = href.match(/\/library\/app\/(\d+)/);
+      const hm = href.match(/\/library\/app\/(\d+)/i);
       if (hm) return parseInt(hm[1], 10);
     } catch (_) {}
 
-    const imgs = doc.querySelectorAll('img[src*="/apps/"]');
+    const imgs = doc.querySelectorAll('img[src]');
     for (const img of imgs) {
-      const m = (img.getAttribute('src') || '').match(/\/apps\/(\d+)\/(?:library_hero|logo|header)/);
-      if (m) return parseInt(m[1], 10);
-    }
-    const bgEls = doc.querySelectorAll('[style*="/apps/"]');
-    for (const el of bgEls) {
-      const m = (el.getAttribute('style') || '').match(/\/apps\/(\d+)\//);
+      const src = img.getAttribute('src') || '';
+      const m =
+        src.match(/\/assets\/(\d+)_(?:library_hero|logo|header)/i) ||
+        src.match(/librarycache\/(\d+)(?:\/|_)/i) ||
+        src.match(/\/apps\/(\d+)\/(?:library_hero|logo|header)/i);
       if (m) return parseInt(m[1], 10);
     }
     return null;
@@ -208,21 +259,28 @@
     window.open(url, '_blank');
   }
 
-  function findHeaderRightAnchor(doc) {
-    const playBar = doc.querySelector('[class*="appdetailsplaysection_"], [class*="AppDetailsPlaySection"]');
-    const scope = playBar || doc.body;
-    const winW = doc.defaultView ? doc.defaultView.innerWidth : 1200;
+  function pickPrimaryVoiceover(entries) {
+    const released = entries.filter((e) => e.status === 'released');
+    const pool = released.length ? released : entries;
+    const directSite = pool.find(
+      (e) => e.download_url && !e.download_url.includes('t.me/') && !e.download_url.includes('stopgame.ru')
+    );
+    return directSite || pool[0];
+  }
 
-    const candidates = Array.from(scope.querySelectorAll('button, [role="button"], div')).filter((el) => {
-      if (el.id === 'sh-lib-voice-pill') return false;
-      if (!el.querySelector('svg')) return false;
-      const r = el.getBoundingClientRect();
-      return r.width >= 22 && r.width <= 54 && r.height >= 22 && r.height <= 48 && r.left > winW * 0.65 && r.top > 80 && r.top < 700;
-    });
+  function findMenuButtonContainers(doc) {
+    // Точный хеш MenuButtonContainer из steamui/sp.js (обёртка кнопки ⚙ внутри AppButtonsContainer)
+    const byHash = Array.from(doc.querySelectorAll('._3oddBTkj_FjknCgBnPqcmQ'));
+    if (byHash.length) return byHash;
 
-    if (!candidates.length) return null;
-    candidates.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-    return candidates[0];
+    // Резервный поиск по aria-label кнопки «Управление» / «Manage», на случай обновления хешей Steam
+    const byAria = Array.from(doc.querySelectorAll('[aria-label="Управление"], [aria-label="Manage"]'));
+    return byAria.map((el) => el.parentElement).filter(Boolean);
+  }
+
+  function removeAllPills(doc) {
+    const pills = doc.querySelectorAll('.sh-lib-pill');
+    for (const p of pills) p.remove();
   }
 
   let lastLoggedAppId = null;
@@ -238,64 +296,83 @@
     if (!docs.length && document && document.body) docs.push(document);
 
     for (const doc of docs) {
-      const appid = detectAppIdInLibDoc(doc);
-      const existing = doc.getElementById('sh-lib-voice-pill');
+      const anchors = findMenuButtonContainers(doc);
+      if (!anchors.length) {
+        removeAllPills(doc);
+        continue;
+      }
 
+      const appid = detectAppIdInLibDoc(doc);
       if (!appid) {
-        if (existing) existing.remove();
+        removeAllPills(doc);
         continue;
       }
 
       const entries = voiceoversByApp.get(appid);
       if (lastLoggedAppId !== appid) {
         lastLoggedAppId = appid;
-        console.error(`[SteamHub] lib appid=${appid}, hasVoice=${Boolean(entries && entries.length)}, docs=${docs.length}`);
+        console.error(`[SteamHub] lib appid=${appid}, hasVoice=${Boolean(entries && entries.length)}, anchors=${anchors.length}`);
       }
+
       if (!entries || !entries.length) {
-        if (existing) existing.remove();
-        continue;
-      }
-
-      if (existing && existing.dataset.appid === String(appid)) continue;
-      if (existing) existing.remove();
-
-      const anchor = findHeaderRightAnchor(doc);
-      if (!anchor || !anchor.parentElement) {
-        console.error('[SteamHub] header anchor not found for appid=', appid);
+        removeAllPills(doc);
         continue;
       }
 
       injectLibStyles(doc);
-      const released = entries.filter((e) => e.status === 'released');
-      const primary = released[0] || entries[0];
+      const primary = pickPrimaryVoiceover(entries);
       const isReleased = primary.status === 'released';
-      const studios = entries.map((e) => e.studio_name).join(', ');
+      const studios = Array.from(new Set(entries.map((e) => e.studio_name).filter(Boolean))).join(', ');
 
-      const pill = doc.createElement('button');
-      pill.id = 'sh-lib-voice-pill';
-      pill.type = 'button';
-      pill.dataset.appid = String(appid);
-      pill.className = `sh-lib-pill ${isReleased ? 'released' : 'in_progress'}`;
-      pill.textContent = isReleased ? '🎙 Озвучка' : '🎙 Скоро';
-      pill.title = isReleased
-        ? `Русская озвучка (${studios}) — нажми, чтобы скачать`
-        : `Озвучка в разработке (${studios})`;
-      pill.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (primary.download_url) openExternalUrl(primary.download_url);
-      });
+      for (const anchor of anchors) {
+        const parent = anchor.parentElement;
+        if (!parent) continue;
 
-      anchor.parentElement.insertBefore(pill, anchor);
-      console.error('[SteamHub] inserted pill for appid=', appid);
+        const existing = parent.querySelector('.sh-lib-pill');
+        if (existing && existing.dataset.appid === String(appid)) continue;
+        if (existing) existing.remove();
+
+        const pill = doc.createElement('button');
+        pill.type = 'button';
+        pill.dataset.appid = String(appid);
+        pill.className = `sh-lib-pill ${isReleased ? 'released' : 'in_progress'}`;
+        pill.textContent = isReleased ? '🎙 Озвучка' : '🎙 Скоро';
+        pill.title = isReleased
+          ? `Русская озвучка (${studios}) — нажми, чтобы скачать`
+          : `Озвучка в разработке (${studios})`;
+        pill.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (primary.download_url) openExternalUrl(primary.download_url);
+        });
+
+        parent.insertBefore(pill, anchor);
+        console.error('[SteamHub] inserted pill for appid=', appid);
+      }
     }
   }
 
+  let historyHooked = false;
+  function tryHookRouterHistory() {
+    if (historyHooked) return;
+    try {
+      const hist = window.MainWindowBrowserManager && window.MainWindowBrowserManager.m_history;
+      if (hist && typeof hist.listen === 'function') {
+        historyHooked = true;
+        hist.listen(() => {
+          setTimeout(updateLibraryHeaderBadge, 120);
+          setTimeout(updateLibraryHeaderBadge, 450);
+        });
+      }
+    } catch (_) {}
+  }
+
   function startMain() {
-    console.error('[SteamHub] startMain v2');
+    console.error('[SteamHub] startMain v3');
     loadVoiceoversMap().then(() => {
       let attempts = 0;
       const waitStores = setInterval(async () => {
         attempts += 1;
+        tryHookRouterHistory();
         const ok = await syncCollections();
         if (ok) {
           clearInterval(waitStores);
@@ -306,7 +383,10 @@
         }
       }, 2000);
 
-      setInterval(updateLibraryHeaderBadge, 1200);
+      setInterval(() => {
+        tryHookRouterHistory();
+        updateLibraryHeaderBadge();
+      }, 700);
     });
   }
 
