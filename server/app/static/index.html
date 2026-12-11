@@ -246,6 +246,18 @@
     .wl-min-label { font-size: 11px; color: var(--muted); }
     .wl-min-val { font-size: 17px; font-weight: 700; color: var(--green); line-height: 1.25; }
     .wl-min-src { font-size: 12px; color: var(--muted); }
+    .wl-card.is-deal { border-color: rgba(56, 211, 159, 0.48); }
+    .wl-deal-badge {
+      display: inline-flex; align-items: center; gap: 4px;
+      font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+      background: rgba(56, 211, 159, 0.16); color: var(--green);
+      border: 1px solid rgba(56, 211, 159, 0.35);
+      width: fit-content;
+    }
+    .wl-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .btn.filter-toggle.active {
+      background: var(--green); color: #061812; border-color: var(--green);
+    }
     @media (max-width: 680px) {
       .wl-card { flex-direction: column; gap: 0; }
       .wl-cover { width: 100%; min-width: 0; }
@@ -301,6 +313,7 @@
     <section id="tab-wishlist" class="panel">
       <div class="toolbar">
         <input id="wlSearch" type="text" placeholder="Поиск по играм списка желаемого…" style="flex:1; min-width:220px;" />
+        <button class="btn secondary filter-toggle" id="wlDealsFilterBtn" type="button">Минимум SteamDB и ниже</button>
         <span class="meta" id="wlStats"></span>
       </div>
       <div class="wl-list" id="wlList"><div class="empty">Загрузка базы цен…</div></div>
@@ -344,6 +357,7 @@
         body: JSON.stringify({kzt_markup_percent: val})
       });
       await loadRate();
+      await loadWishlistHistory();
     });
 
     async function loadStudios() {
@@ -602,6 +616,7 @@
     $('priceSearchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') runPriceSearch(); });
 
     let wishlistItems = [];
+    let wlOnlyDeals = false;
     async function loadWishlistHistory() {
       const res = await fetch('/api/wishlist');
       if (!res.ok) return;
@@ -639,15 +654,28 @@
 
     function renderWishlist() {
       const q = ($('wlSearch').value || '').trim().toLowerCase();
-      const filtered = q
-        ? wishlistItems.filter(x => x.game_name.toLowerCase().includes(q))
-        : wishlistItems;
-      $('wlStats').textContent = q && filtered.length !== wishlistItems.length
-        ? `Игр в базе цен: ${wishlistItems.length} (показано: ${filtered.length})`
-        : `Игр в базе цен: ${wishlistItems.length}`;
+      const dealsTotal = wishlistItems.filter(x => x.is_at_or_below_steamdb_low).length;
+      const filtered = wishlistItems.filter(x => {
+        if (wlOnlyDeals && !x.is_at_or_below_steamdb_low) return false;
+        if (q && !x.game_name.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      const statsParts = [`Игр в базе: ${wishlistItems.length}`];
+      if (dealsTotal > 0) statsParts.push(`по мин. SteamDB и ниже: ${dealsTotal}`);
+      if ((q || wlOnlyDeals) && filtered.length !== wishlistItems.length) {
+        statsParts.push(`показано: ${filtered.length}`);
+      }
+      $('wlStats').textContent = statsParts.join(' · ');
+
       const el = $('wlList');
       if (!filtered.length) {
-        el.innerHTML = `<div class="empty">${q ? 'По вашему запросу ничего не найдено.' : 'Записей пока нет.'}</div>`;
+        let emptyText = 'Записей пока нет.';
+        if (wlOnlyDeals && wishlistItems.length && !dealsTotal) {
+          emptyText = 'Сейчас нет игр с ценой на уровне минимума SteamDB или ниже (либо ещё не прошла проверка текущих цен).';
+        } else if (q || wlOnlyDeals) {
+          emptyText = 'По выбранным фильтрам ничего не найдено.';
+        }
+        el.innerHTML = `<div class="empty">${emptyText}</div>`;
         return;
       }
       el.innerHTML = filtered.map(x => {
@@ -657,28 +685,60 @@
           : '');
         const imgSrc = escapeHtml(rawCover);
         const chips = [];
-        if (x.best_steam_rub != null) chips.push(`<span class="wl-chip">Steam: ${Math.round(x.best_steam_rub).toLocaleString('ru-RU')} ₽</span>`);
-        if (x.steamdb_low_rub != null) chips.push(`<span class="wl-chip">SteamDB: ${x.steamdb_low_rub.toLocaleString('ru-RU')} ₽</span>`);
-        if (x.best_plati_rub != null) chips.push(`<span class="wl-chip">Plati: ${Math.round(x.best_plati_rub).toLocaleString('ru-RU')} ₽</span>`);
-        if (x.best_ggsel_rub != null) chips.push(`<span class="wl-chip">GGSEL: ${Math.round(x.best_ggsel_rub).toLocaleString('ru-RU')} ₽</span>`);
-        const minBlock = x.overall_min_rub != null
+        if (x.current_steam_rub != null) {
+          const disc = x.current_steam_discount > 0 ? ` (-${x.current_steam_discount}%)` : '';
+          chips.push(`<span class="wl-chip">Steam сейчас: ${Math.round(x.current_steam_rub).toLocaleString('ru-RU')} ₽${disc}</span>`);
+        } else if (x.best_steam_rub != null) {
+          chips.push(`<span class="wl-chip">Steam (ист.): ${Math.round(x.best_steam_rub).toLocaleString('ru-RU')} ₽</span>`);
+        }
+        if (x.steamdb_low_rub != null) {
+          chips.push(`<span class="wl-chip">SteamDB мин.: ${x.steamdb_low_rub.toLocaleString('ru-RU')} ₽</span>`);
+        }
+        if (x.current_plati_rub != null) {
+          chips.push(`<span class="wl-chip">Plati сейчас: ${Math.round(x.current_plati_rub).toLocaleString('ru-RU')} ₽</span>`);
+        } else if (x.best_plati_rub != null) {
+          chips.push(`<span class="wl-chip">Plati (ист.): ${Math.round(x.best_plati_rub).toLocaleString('ru-RU')} ₽</span>`);
+        }
+        if (x.current_ggsel_rub != null) {
+          chips.push(`<span class="wl-chip">GGSEL сейчас: ${Math.round(x.current_ggsel_rub).toLocaleString('ru-RU')} ₽</span>`);
+        } else if (x.best_ggsel_rub != null) {
+          chips.push(`<span class="wl-chip">GGSEL (ист.): ${Math.round(x.best_ggsel_rub).toLocaleString('ru-RU')} ₽</span>`);
+        }
+
+        const displayPrice = x.has_current_prices ? x.current_min_rub : x.overall_min_rub;
+        const displaySource = x.has_current_prices ? x.current_min_source : x.overall_min_source;
+        const displayLabel = x.has_current_prices ? 'Сейчас мин.' : 'Мин. (история)';
+        const minBlock = displayPrice != null
           ? `<div class="wl-min">
-               <div class="wl-min-label">Мин. цена</div>
-               <div class="wl-min-val">${x.overall_min_rub.toLocaleString('ru-RU')} ₽</div>
-               <div class="wl-min-src">${escapeHtml(x.overall_min_source)}</div>
+               <div class="wl-min-label">${displayLabel}</div>
+               <div class="wl-min-val">${displayPrice.toLocaleString('ru-RU')} ₽</div>
+               <div class="wl-min-src">${escapeHtml(displaySource)}</div>
              </div>`
           : `<div class="wl-min"><div class="wl-min-label">Мин. цена</div><div class="meta">Нет данных</div></div>`;
+
+        const dealBadge = x.is_at_or_below_steamdb_low
+          ? `<span class="wl-deal-badge">${x.is_below_steamdb_low ? 'Ниже мин. SteamDB' : 'Минимум SteamDB'} · ${escapeHtml(x.deal_source)}</span>`
+          : '';
+
+        const offerLink = x.deal_url && x.deal_source !== 'Steam'
+          ? `<a class="link-btn primary" style="flex:0 0 auto; min-width:84px;" href="${escapeHtml(x.deal_url)}" target="_blank">Лот</a>`
+          : '';
+
         return `
-          <div class="wl-card">
+          <div class="wl-card${x.is_at_or_below_steamdb_low ? ' is-deal' : ''}">
             <div class="wl-cover">
               ${imgSrc ? `<img src="${imgSrc}" loading="lazy" onerror="handleWlImgError(this, ${x.steam_appid})" alt="" />` : ''}
             </div>
             <div class="wl-body">
-              <div class="wl-title">${safeName}</div>
+              <div class="wl-title-row">
+                <div class="wl-title">${safeName}</div>
+                ${dealBadge}
+              </div>
               <div class="wl-prices">${chips.join('') || '<span class="meta">Нет сохранённых цен</span>'}</div>
             </div>
             <div class="wl-side">
               ${minBlock}
+              ${offerLink}
               <a class="link-btn" style="flex:0 0 auto; min-width:84px;" href="https://store.steampowered.com/app/${x.steam_appid}/" target="_blank">Steam</a>
             </div>
           </div>
@@ -686,6 +746,11 @@
       }).join('');
     }
     $('wlSearch').addEventListener('input', renderWishlist);
+    $('wlDealsFilterBtn').addEventListener('click', () => {
+      wlOnlyDeals = !wlOnlyDeals;
+      $('wlDealsFilterBtn').classList.toggle('active', wlOnlyDeals);
+      renderWishlist();
+    });
 
     loadRate();
     loadStudios();

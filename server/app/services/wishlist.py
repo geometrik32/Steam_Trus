@@ -102,7 +102,7 @@ async def check_wishlist_records() -> dict[str, Any]:
                         label = f"на {best_offer['market']}" if best_offer else "на площадках"
                         reasons.append(f"выгодная цена {label}: {best_market_rub} ₽")
 
-                new_best_steam_kzt = min([x for x in (prev_steam_kzt, cur_kzt, low_kzt) if x is not None])
+                new_best_steam_kzt = min([x for x in (prev_steam_kzt, cur_kzt) if x is not None])
                 new_best_steam_rub = convert_kzt_to_rub(new_best_steam_kzt, eff_rate)
                 new_best_plati = min([x for x in (prev_plati, best_plati) if x is not None], default=None)
                 new_best_ggsel = min([x for x in (prev_ggsel, best_ggsel) if x is not None], default=None)
@@ -112,15 +112,22 @@ async def check_wishlist_records() -> dict[str, Any]:
                 notified_at = utc_now_iso() if reasons else (prev["last_notified_at"] if prev else None)
 
                 cover_url = str(steam_info.get("header_image") or "")
+                cur_discount = int(steam_info.get("discount_percent") or 0)
+                cur_offer_url = str(best_offer.get("url") or "") if best_offer else ""
+                cur_offer_market = str(best_offer.get("market") or "") if best_offer else ""
 
                 conn.execute(
                     """
                     INSERT INTO wishlist_price_history (
                         steam_appid, game_name, best_steam_kzt, best_steam_rub, itad_low_kzt,
-                        best_plati_rub, best_ggsel_rub, last_notified_price_rub, last_notified_at,
+                        best_plati_rub, best_ggsel_rub,
+                        current_steam_kzt, current_steam_rub, current_steam_discount,
+                        current_plati_rub, current_ggsel_rub,
+                        current_best_offer_url, current_best_offer_market,
+                        last_notified_price_rub, last_notified_at,
                         cover_url, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(steam_appid) DO UPDATE SET
                         game_name = excluded.game_name,
                         best_steam_kzt = excluded.best_steam_kzt,
@@ -128,6 +135,13 @@ async def check_wishlist_records() -> dict[str, Any]:
                         itad_low_kzt = excluded.itad_low_kzt,
                         best_plati_rub = excluded.best_plati_rub,
                         best_ggsel_rub = excluded.best_ggsel_rub,
+                        current_steam_kzt = excluded.current_steam_kzt,
+                        current_steam_rub = excluded.current_steam_rub,
+                        current_steam_discount = excluded.current_steam_discount,
+                        current_plati_rub = excluded.current_plati_rub,
+                        current_ggsel_rub = excluded.current_ggsel_rub,
+                        current_best_offer_url = excluded.current_best_offer_url,
+                        current_best_offer_market = excluded.current_best_offer_market,
                         last_notified_price_rub = excluded.last_notified_price_rub,
                         last_notified_at = excluded.last_notified_at,
                         cover_url = CASE
@@ -144,6 +158,13 @@ async def check_wishlist_records() -> dict[str, Any]:
                         low_kzt,
                         new_best_plati,
                         new_best_ggsel,
+                        cur_kzt,
+                        cur_rub,
+                        cur_discount,
+                        best_plati,
+                        best_ggsel,
+                        cur_offer_url,
+                        cur_offer_market,
                         notified_rub,
                         notified_at,
                         cover_url,
@@ -169,6 +190,125 @@ async def check_wishlist_records() -> dict[str, Any]:
             continue
 
     return {"checked": checked, "alerts": alerts}
+
+
+def get_wishlist_items(eff_rate: float, only_deals: bool = False) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT steam_appid, game_name, best_steam_kzt, best_steam_rub, itad_low_kzt,
+                   best_plati_rub, best_ggsel_rub,
+                   current_steam_kzt, current_steam_rub, current_steam_discount,
+                   current_plati_rub, current_ggsel_rub,
+                   current_best_offer_url, current_best_offer_market,
+                   last_notified_price_rub, last_notified_at,
+                   cover_url, updated_at
+            FROM wishlist_price_history
+            ORDER BY game_name ASC
+            """
+        ).fetchall()
+
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        appid = int(d.get("steam_appid") or 0)
+        low_kzt = float(d["itad_low_kzt"]) if d.get("itad_low_kzt") is not None else None
+        steamdb_rub = convert_kzt_to_rub(low_kzt, eff_rate) if low_kzt is not None else None
+        d["steamdb_low_rub"] = steamdb_rub
+
+        cur_steam_kzt = float(d["current_steam_kzt"]) if d.get("current_steam_kzt") is not None else None
+        if cur_steam_kzt is not None:
+            cur_steam_rub: int | None = convert_kzt_to_rub(cur_steam_kzt, eff_rate)
+        elif d.get("current_steam_rub") is not None:
+            cur_steam_rub = int(round(float(d["current_steam_rub"])))
+        else:
+            cur_steam_rub = None
+        cur_discount = int(d.get("current_steam_discount") or 0)
+        cur_plati_rub = int(round(float(d["current_plati_rub"]))) if d.get("current_plati_rub") is not None else None
+        cur_ggsel_rub = int(round(float(d["current_ggsel_rub"]))) if d.get("current_ggsel_rub") is not None else None
+        offer_url = str(d.get("current_best_offer_url") or "")
+        offer_market = str(d.get("current_best_offer_market") or "")
+
+        d["current_steam_rub"] = cur_steam_rub
+        d["current_steam_discount"] = cur_discount
+        d["current_plati_rub"] = cur_plati_rub
+        d["current_ggsel_rub"] = cur_ggsel_rub
+        d["has_current_prices"] = any(x is not None for x in (cur_steam_rub, cur_plati_rub, cur_ggsel_rub))
+
+        # Текущий минимум среди всех доступных площадок
+        current_candidates: list[tuple[int, str, str]] = []
+        if cur_steam_rub is not None:
+            current_candidates.append(
+                (cur_steam_rub, "Steam", f"https://store.steampowered.com/app/{appid}/" if appid > 0 else "")
+            )
+        if cur_plati_rub is not None:
+            current_candidates.append(
+                (cur_plati_rub, "Plati.Market", offer_url if offer_market == "Plati.Market" else "")
+            )
+        if cur_ggsel_rub is not None:
+            current_candidates.append(
+                (cur_ggsel_rub, "GGSEL", offer_url if offer_market == "GGSEL" else "")
+            )
+
+        if current_candidates:
+            d["current_min_rub"], d["current_min_source"], d["current_min_url"] = min(
+                current_candidates, key=lambda x: x[0]
+            )
+        else:
+            d["current_min_rub"], d["current_min_source"], d["current_min_url"] = None, "", ""
+
+        # Проверка условия: текущая цена на любой площадке <= минимума SteamDB
+        deal_candidates: list[tuple[int, str, str]] = []
+        if low_kzt is not None and steamdb_rub is not None:
+            if cur_steam_kzt is not None and cur_discount > 0 and cur_steam_kzt <= low_kzt * 1.02:
+                deal_candidates.append(
+                    (
+                        cur_steam_rub if cur_steam_rub is not None else steamdb_rub,
+                        "Steam",
+                        f"https://store.steampowered.com/app/{appid}/" if appid > 0 else "",
+                    )
+                )
+            if cur_plati_rub is not None and cur_plati_rub <= steamdb_rub:
+                deal_candidates.append(
+                    (cur_plati_rub, "Plati.Market", offer_url if offer_market == "Plati.Market" else "")
+                )
+            if cur_ggsel_rub is not None and cur_ggsel_rub <= steamdb_rub:
+                deal_candidates.append(
+                    (cur_ggsel_rub, "GGSEL", offer_url if offer_market == "GGSEL" else "")
+                )
+
+        if deal_candidates:
+            deal_price, deal_source, deal_url = min(deal_candidates, key=lambda x: x[0])
+            d["is_at_or_below_steamdb_low"] = True
+            d["is_below_steamdb_low"] = steamdb_rub is not None and deal_price < steamdb_rub
+            d["deal_price_rub"] = deal_price
+            d["deal_source"] = deal_source
+            d["deal_url"] = deal_url
+        else:
+            d["is_at_or_below_steamdb_low"] = False
+            d["is_below_steamdb_low"] = False
+            d["deal_price_rub"] = None
+            d["deal_source"] = ""
+            d["deal_url"] = ""
+
+        # Исторический минимум (для совместимости)
+        hist_candidates = []
+        if steamdb_rub is not None:
+            hist_candidates.append((steamdb_rub, "SteamDB"))
+        if d.get("best_plati_rub") is not None:
+            hist_candidates.append((int(round(float(d["best_plati_rub"]))), "Plati.Market"))
+        if d.get("best_ggsel_rub") is not None:
+            hist_candidates.append((int(round(float(d["best_ggsel_rub"]))), "GGSEL"))
+        if hist_candidates:
+            d["overall_min_rub"], d["overall_min_source"] = min(hist_candidates, key=lambda x: x[0])
+        else:
+            d["overall_min_rub"], d["overall_min_source"] = None, ""
+
+        if only_deals and not d["is_at_or_below_steamdb_low"]:
+            continue
+        items.append(d)
+
+    return items
 
 
 async def backfill_wishlist_covers() -> int:
@@ -204,4 +344,78 @@ async def backfill_wishlist_covers() -> int:
                         (cover_url, appid),
                     )
                 updated += 1
+    return updated
+
+
+async def backfill_wishlist_current_steam() -> int:
+    """Populate current Steam prices for rows missing current_steam_kzt without sending alerts."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT steam_appid, best_steam_kzt, itad_low_kzt, last_notified_at
+            FROM wishlist_price_history
+            WHERE current_steam_kzt IS NULL AND steam_appid > 0
+            """
+        ).fetchall()
+    if not rows:
+        return 0
+
+    rate_info = await get_kzt_to_rub_rate()
+    eff_rate = rate_info["effective_rate"]
+    updated = 0
+
+    for r in rows:
+        appid = int(r["steam_appid"])
+        try:
+            steam_info = await get_steam_app_kz(appid)
+            if not steam_info or steam_info.get("is_free") or steam_info.get("final_kzt") is None:
+                continue
+
+            cur_kzt = float(steam_info["final_kzt"])
+            cur_rub = convert_kzt_to_rub(cur_kzt, eff_rate)
+            cur_discount = int(steam_info.get("discount_percent") or 0)
+
+            # Очищаем ошибочно записанный в best_steam_kzt минимум SteamDB
+            best_kzt = r["best_steam_kzt"]
+            itad_kzt = r["itad_low_kzt"]
+            fix_best = (
+                best_kzt is None
+                or (
+                    itad_kzt is not None
+                    and abs(float(best_kzt) - float(itad_kzt)) < 1.0
+                    and cur_kzt > float(itad_kzt)
+                    and not r["last_notified_at"]
+                )
+            )
+
+            with get_conn() as conn:
+                if fix_best:
+                    conn.execute(
+                        """
+                        UPDATE wishlist_price_history
+                        SET current_steam_kzt = ?,
+                            current_steam_rub = ?,
+                            current_steam_discount = ?,
+                            best_steam_kzt = ?,
+                            best_steam_rub = ?
+                        WHERE steam_appid = ?
+                        """,
+                        (cur_kzt, cur_rub, cur_discount, cur_kzt, cur_rub, appid),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE wishlist_price_history
+                        SET current_steam_kzt = ?,
+                            current_steam_rub = ?,
+                            current_steam_discount = ?
+                        WHERE steam_appid = ?
+                        """,
+                        (cur_kzt, cur_rub, cur_discount, appid),
+                    )
+            updated += 1
+        except Exception:
+            pass
+        await asyncio.sleep(0.25)
+
     return updated

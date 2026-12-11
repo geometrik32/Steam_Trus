@@ -12,7 +12,7 @@ from .markets import search_all_markets
 from .steam import get_steam_app_kz, search_steam_games
 from .seed_voiceovers import seed_from_stopgame, sync_gameloc_unofficial
 from .voiceover_watcher import check_studio_news
-from .wishlist import check_wishlist_records
+from .wishlist import check_wishlist_records, get_wishlist_items
 
 APPID_URL_RE = re.compile(r"store\.steampowered\.com/app/(\d+)")
 WEEKLY_INTERVAL_SECONDS = 7 * 24 * 60 * 60
@@ -147,6 +147,49 @@ async def notify_voiceover_events(events: list[dict[str, Any]]) -> None:
     await send_telegram_message(settings.telegram_chat_id, "\n\n──────────\n\n".join(chunks))
 
 
+async def build_wishlist_deals_messages() -> list[str]:
+    rate_info = await get_kzt_to_rub_rate()
+    deals = get_wishlist_items(rate_info["effective_rate"], only_deals=True)
+    if not deals:
+        return [
+            "Сейчас в базе вишлиста нет игр с ценой на уровне минимума SteamDB или ниже.\n"
+            "Если проверка ещё не запускалась или данные устарели, выполните /wishlist."
+        ]
+
+    header = f"🔥 <b>Вишлист: цена на уровне минимума SteamDB или ниже ({len(deals)}):</b>\n"
+    messages: list[str] = []
+    current = header
+
+    for d in deals:
+        name = html.escape(d["game_name"])
+        price = d["deal_price_rub"]
+        source = html.escape(d["deal_source"])
+        low_rub = d.get("steamdb_low_rub")
+        status_note = "ниже мин. SteamDB" if d.get("is_below_steamdb_low") else "минимум SteamDB"
+        low_text = f" (мин. SteamDB: {low_rub} ₽, {status_note})" if low_rub is not None else ""
+        updated = str(d.get("updated_at") or "")[:10]
+        date_text = f" · обн. {updated}" if updated else ""
+
+        links = [f'<a href="https://store.steampowered.com/app/{d["steam_appid"]}/">Steam</a>']
+        if d.get("deal_url") and d.get("deal_source") != "Steam":
+            links.insert(0, f'<a href="{html.escape(d["deal_url"])}">Лот ({source})</a>')
+
+        entry = (
+            f"\n• <b>{name}</b> — <b>{price} ₽</b> ({source}){low_text}"
+            f"\n  {' · '.join(links)}{date_text}"
+        )
+
+        if len(current) + len(entry) > 3500:
+            messages.append(current)
+            current = entry.lstrip("\n")
+        else:
+            current += entry
+
+    if current:
+        messages.append(current)
+    return messages
+
+
 async def notify_wishlist_alerts(alerts: list[dict[str, Any]]) -> None:
     if not alerts or not settings.telegram_chat_id:
         return
@@ -189,6 +232,7 @@ async def _handle_message(chat_id: str, text: str) -> None:
             "Привет! Отправь мне название игры или ссылку на Steam — я покажу наличие русской озвучки, "
             "цену в рублях (и тенге), минимум SteamDB и лучшие ключи.\n\n"
             "Команды:\n"
+            "/deals — игры вишлиста по минимуму SteamDB и ниже\n"
             "/settings — настроить уведомления\n"
             "/news — проверить новости студий сейчас\n"
             "/wishlist — проверить цены списка желаемого сейчас",
@@ -207,6 +251,11 @@ async def _handle_message(chat_id: str, text: str) -> None:
             await notify_voiceover_events(res["events"])
         else:
             await send_telegram_message(chat_id, "Новых анонсов или релизов озвучек пока нет.")
+        return
+
+    if cmd == "/deals" or cmd.startswith("/deals@"):
+        for chunk in await build_wishlist_deals_messages():
+            await send_telegram_message(chat_id, chunk)
         return
 
     if cmd == "/wishlist":
@@ -265,6 +314,7 @@ async def telegram_polling_loop() -> None:
                 f"{base}/setMyCommands",
                 json={
                     "commands": [
+                        {"command": "deals", "description": "Вишлист: минимум SteamDB и ниже"},
                         {"command": "settings", "description": "Настройки уведомлений и частоты"},
                         {"command": "news", "description": "Проверить новости студий сейчас"},
                         {"command": "wishlist", "description": "Проверить цены списка желаемого"},

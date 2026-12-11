@@ -33,7 +33,12 @@ from .services.telegram_bot import (
     weekly_scheduler_loop,
 )
 from .services.voiceover_watcher import check_studio_news, seed_from_telegram_channels
-from .services.wishlist import backfill_wishlist_covers, check_wishlist_records
+from .services.wishlist import (
+    backfill_wishlist_covers,
+    backfill_wishlist_current_steam,
+    check_wishlist_records,
+    get_wishlist_items,
+)
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -42,6 +47,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 async def lifespan(_app: FastAPI):
     init_db()
     _schedule_cover_backfill()
+    _schedule_steam_backfill()
     tasks = [
         asyncio.create_task(telegram_polling_loop()),
         asyncio.create_task(weekly_scheduler_loop()),
@@ -51,7 +57,7 @@ async def lifespan(_app: FastAPI):
     finally:
         for t in tasks:
             t.cancel()
-        for bg in (_lang_worker_task, _cover_backfill_task):
+        for bg in (_lang_worker_task, _cover_backfill_task, _steam_backfill_task):
             if bg and not bg.done():
                 bg.cancel()
                 tasks.append(bg)
@@ -100,12 +106,19 @@ class LibraryVoiceoversRequest(BaseModel):
 _pending_lang_appids: set[int] = set()
 _lang_worker_task: asyncio.Task | None = None
 _cover_backfill_task: asyncio.Task | None = None
+_steam_backfill_task: asyncio.Task | None = None
 
 
 def _schedule_cover_backfill() -> None:
     global _cover_backfill_task
     if _cover_backfill_task is None or _cover_backfill_task.done():
         _cover_backfill_task = asyncio.create_task(backfill_wishlist_covers())
+
+
+def _schedule_steam_backfill() -> None:
+    global _steam_backfill_task
+    if _steam_backfill_task is None or _steam_backfill_task.done():
+        _steam_backfill_task = asyncio.create_task(backfill_wishlist_current_steam())
 
 
 async def _run_language_scanner() -> None:
@@ -328,41 +341,18 @@ async def delete_voiceover(voiceover_id: int):
 
 
 @app.get("/api/wishlist")
-async def list_wishlist_history():
+async def list_wishlist_history(only_deals: bool = False):
     rate_info = await get_kzt_to_rub_rate()
     eff = rate_info["effective_rate"]
-    with get_conn() as conn:
-        rows = conn.execute(
-            """
-            SELECT steam_appid, game_name, best_steam_kzt, best_steam_rub, itad_low_kzt,
-                   best_plati_rub, best_ggsel_rub, last_notified_price_rub, last_notified_at,
-                   cover_url, updated_at
-            FROM wishlist_price_history
-            ORDER BY game_name ASC
-            """
-        ).fetchall()
-    items = []
-    has_missing_covers = False
-    for r in rows:
-        d = dict(r)
-        if not d.get("cover_url") and int(d.get("steam_appid") or 0) > 0:
-            has_missing_covers = True
-        steamdb_rub = convert_kzt_to_rub(float(d["itad_low_kzt"]), eff) if d.get("itad_low_kzt") is not None else None
-        d["steamdb_low_rub"] = steamdb_rub
-        candidates = []
-        if steamdb_rub is not None:
-            candidates.append((steamdb_rub, "SteamDB"))
-        if d.get("best_plati_rub") is not None:
-            candidates.append((int(round(float(d["best_plati_rub"]))), "Plati.Market"))
-        if d.get("best_ggsel_rub") is not None:
-            candidates.append((int(round(float(d["best_ggsel_rub"]))), "GGSEL"))
-        if candidates:
-            d["overall_min_rub"], d["overall_min_source"] = min(candidates, key=lambda x: x[0])
-        else:
-            d["overall_min_rub"], d["overall_min_source"] = None, ""
-        items.append(d)
+    items = get_wishlist_items(eff, only_deals=only_deals)
+    has_missing_covers = any(
+        not d.get("cover_url") and int(d.get("steam_appid") or 0) > 0
+        for d in items
+    )
     if has_missing_covers:
         _schedule_cover_backfill()
+    if any(d.get("current_steam_rub") is None and int(d.get("steam_appid") or 0) > 0 for d in items):
+        _schedule_steam_backfill()
     return {"rate": rate_info, "items": items}
 
 

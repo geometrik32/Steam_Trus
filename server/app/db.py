@@ -107,6 +107,13 @@ def init_db() -> None:
                 itad_low_kzt REAL,
                 best_plati_rub REAL,
                 best_ggsel_rub REAL,
+                current_steam_kzt REAL,
+                current_steam_rub REAL,
+                current_steam_discount INTEGER NOT NULL DEFAULT 0,
+                current_plati_rub REAL,
+                current_ggsel_rub REAL,
+                current_best_offer_url TEXT NOT NULL DEFAULT '',
+                current_best_offer_market TEXT NOT NULL DEFAULT '',
                 last_notified_price_rub REAL,
                 last_notified_at TEXT,
                 cover_url TEXT NOT NULL DEFAULT '',
@@ -173,6 +180,17 @@ def init_db() -> None:
         w_cols = [r["name"] for r in conn.execute("PRAGMA table_info(wishlist_price_history)").fetchall()]
         if "cover_url" not in w_cols:
             conn.execute("ALTER TABLE wishlist_price_history ADD COLUMN cover_url TEXT NOT NULL DEFAULT ''")
+        for col_name, col_def in (
+            ("current_steam_kzt", "REAL"),
+            ("current_steam_rub", "REAL"),
+            ("current_steam_discount", "INTEGER NOT NULL DEFAULT 0"),
+            ("current_plati_rub", "REAL"),
+            ("current_ggsel_rub", "REAL"),
+            ("current_best_offer_url", "TEXT NOT NULL DEFAULT ''"),
+            ("current_best_offer_market", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if col_name not in w_cols:
+                conn.execute(f"ALTER TABLE wishlist_price_history ADD COLUMN {col_name} {col_def}")
 
 
 @contextmanager
