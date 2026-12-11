@@ -234,6 +234,7 @@
     <div class="tabs">
       <button class="tab active" data-tab="voiceovers">Каталог живых озвучек</button>
       <button class="tab" data-tab="studios">Студии и источники</button>
+      <button class="tab" data-tab="wishlist">Мониторинг цен (Вишлист)</button>
       <button class="tab" data-tab="prices">Проверка цен и площадок</button>
     </div>
 
@@ -258,6 +259,14 @@
         <button class="btn" id="addStudioBtn">Добавить студию</button>
       </div>
       <div class="price-box" id="studiosList" style="margin-top:0;">Загрузка студий…</div>
+    </section>
+
+    <section id="tab-wishlist" class="panel">
+      <div class="toolbar">
+        <input id="wlSearch" type="text" placeholder="Поиск по играм списка желаемого…" style="flex:1; min-width:220px;" />
+        <span class="meta" id="wlStats"></span>
+      </div>
+      <div class="price-box" id="wlList" style="margin-top:0;">Загрузка базы цен…</div>
     </section>
 
     <section id="tab-prices" class="panel">
@@ -437,6 +446,7 @@
           <div class="card-body">
             <div class="card-title-wrap"><span class="card-title-inner" title="${v.game_name}">${v.game_name}</span></div>
             <div class="meta">Студия: ${studiosText}</div>
+            ${v.min_price_rub != null ? `<div class="meta" style="color:var(--green);">Мин. цена: <strong>${v.min_price_rub.toLocaleString('ru-RU')} ₽</strong> (${v.min_price_source})</div>` : ''}
             <div class="links">
               ${v.download_url ? `<a class="link-btn ${isReleased ? 'primary' : ''}" href="${v.download_url}" target="_blank">${btnLabel}</a>` : ''}
               ${v.steam_appid > 0 ? `<a class="link-btn" href="https://store.steampowered.com/app/${v.steam_appid}/" target="_blank">Steam</a>` : ''}
@@ -554,9 +564,55 @@
     $('priceSearchBtn').addEventListener('click', runPriceSearch);
     $('priceSearchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') runPriceSearch(); });
 
+    let wishlistItems = [];
+    async function loadWishlistHistory() {
+      const res = await fetch('/api/wishlist');
+      if (!res.ok) return;
+      const d = await res.json();
+      wishlistItems = d.items || [];
+      renderWishlist();
+    }
+
+    function renderWishlist() {
+      const q = ($('wlSearch').value || '').trim().toLowerCase();
+      const filtered = q
+        ? wishlistItems.filter(x => x.game_name.toLowerCase().includes(q))
+        : wishlistItems;
+      $('wlStats').textContent = `Игр в базе цен: ${wishlistItems.length}`;
+      const el = $('wlList');
+      if (!filtered.length) {
+        el.innerHTML = '<div class="meta">Записей пока нет.</div>';
+        return;
+      }
+      el.innerHTML = filtered.map(x => {
+        const minStr = x.overall_min_rub != null
+          ? `<strong style="color:var(--green);">${x.overall_min_rub.toLocaleString('ru-RU')} ₽</strong> (${x.overall_min_source})`
+          : '<span class="meta">Нет данных</span>';
+        const parts = [];
+        if (x.best_steam_rub != null) parts.push(`Steam: ${Math.round(x.best_steam_rub).toLocaleString('ru-RU')} ₽`);
+        if (x.steamdb_low_rub != null) parts.push(`SteamDB: ${x.steamdb_low_rub.toLocaleString('ru-RU')} ₽`);
+        if (x.best_plati_rub != null) parts.push(`Plati: ${Math.round(x.best_plati_rub).toLocaleString('ru-RU')} ₽`);
+        if (x.best_ggsel_rub != null) parts.push(`GGSEL: ${Math.round(x.best_ggsel_rub).toLocaleString('ru-RU')} ₽`);
+        return `
+          <div class="offer-row">
+            <div>
+              <div style="font-weight:700;">${x.game_name}</div>
+              <div class="meta">${parts.join(' · ') || 'Нет сохранённых цен'}</div>
+            </div>
+            <div style="display:flex; align-items:center; gap:12px;">
+              <div>Мин: ${minStr}</div>
+              <a class="link-btn" href="https://store.steampowered.com/app/${x.steam_appid}/" target="_blank">Steam</a>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+    $('wlSearch').addEventListener('input', renderWishlist);
+
     loadRate();
     loadStudios();
     loadVoiceovers();
+    loadWishlistHistory();
   </script>
 </body>
 </html>

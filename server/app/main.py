@@ -230,15 +230,36 @@ async def list_voiceovers(
     sql = f"""
         SELECT
             v.id, v.steam_appid, v.game_name, v.studio_id, s.name AS studio_name,
-            v.status, v.download_url, v.cover_url, v.notes, v.updated_at
+            v.status, v.download_url, v.cover_url, v.notes, v.updated_at,
+            w.best_steam_rub, w.itad_low_kzt, w.best_plati_rub, w.best_ggsel_rub
         FROM voiceovers v
         JOIN studios s ON s.id = v.studio_id
+        LEFT JOIN wishlist_price_history w ON w.steam_appid = v.steam_appid AND v.steam_appid > 0
         {where}
         ORDER BY v.updated_at DESC, v.game_name ASC
     """
+    rate_info = await get_kzt_to_rub_rate()
+    eff = rate_info["effective_rate"]
     with get_conn() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return [dict(r) for r in rows]
+    result = []
+    for r in rows:
+        item = dict(r)
+        min_price = None
+        min_source = ""
+        candidates = []
+        if item.get("itad_low_kzt") is not None:
+            candidates.append((convert_kzt_to_rub(float(item["itad_low_kzt"]), eff), "SteamDB"))
+        if item.get("best_plati_rub") is not None:
+            candidates.append((int(round(float(item["best_plati_rub"]))), "Plati.Market"))
+        if item.get("best_ggsel_rub") is not None:
+            candidates.append((int(round(float(item["best_ggsel_rub"]))), "GGSEL"))
+        if candidates:
+            min_price, min_source = min(candidates, key=lambda x: x[0])
+        item["min_price_rub"] = min_price
+        item["min_price_source"] = min_source
+        result.append(item)
+    return result
 
 
 @app.post("/api/voiceovers")
@@ -289,6 +310,39 @@ async def delete_voiceover(voiceover_id: int):
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Запись не найдена")
     return {"deleted": voiceover_id}
+
+
+@app.get("/api/wishlist")
+async def list_wishlist_history():
+    rate_info = await get_kzt_to_rub_rate()
+    eff = rate_info["effective_rate"]
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT steam_appid, game_name, best_steam_kzt, best_steam_rub, itad_low_kzt,
+                   best_plati_rub, best_ggsel_rub, last_notified_price_rub, last_notified_at, updated_at
+            FROM wishlist_price_history
+            ORDER BY game_name ASC
+            """
+        ).fetchall()
+    items = []
+    for r in rows:
+        d = dict(r)
+        steamdb_rub = convert_kzt_to_rub(float(d["itad_low_kzt"]), eff) if d.get("itad_low_kzt") is not None else None
+        d["steamdb_low_rub"] = steamdb_rub
+        candidates = []
+        if steamdb_rub is not None:
+            candidates.append((steamdb_rub, "SteamDB"))
+        if d.get("best_plati_rub") is not None:
+            candidates.append((int(round(float(d["best_plati_rub"]))), "Plati.Market"))
+        if d.get("best_ggsel_rub") is not None:
+            candidates.append((int(round(float(d["best_ggsel_rub"]))), "GGSEL"))
+        if candidates:
+            d["overall_min_rub"], d["overall_min_source"] = min(candidates, key=lambda x: x[0])
+        else:
+            d["overall_min_rub"], d["overall_min_source"] = None, ""
+        items.append(d)
+    return {"rate": rate_info, "items": items}
 
 
 @app.get("/api/prices/search")

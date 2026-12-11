@@ -2,8 +2,9 @@
   "$schema": "https://raw.githubusercontent.com/SteamClientHomebrew/Millennium/main/src/sys/plugin-schema.json",
   "name": "steam-hub",
   "common_name": "Steam Hub (Озвучки и цены KZT)",
-  "description": "Пересчёт KZT в RUB с наценкой, бейджи живых русских озвучек, метка в таблице языков и сравнение цен с Plati.Market / GGSEL и минимумом.",
-  "version": "0.1.0",
+  "description": "Пересчёт KZT в RUB с наценкой, бейджи живых русских озвучек, метка в таблице языков, плашка в библиотеке, автоколлекции и сравнение цен с Plati.Market / GGSEL.",
+  "version": "0.2.0",
   "author": "Daniil",
-  "useBackend": false
+  "useBackend": false,
+  "frontend": ".millennium/Dist/index.js"
 }

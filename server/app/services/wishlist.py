@@ -53,10 +53,15 @@ async def check_wishlist_records() -> dict[str, Any]:
                 continue
             checked += 1
 
-            itad_low, markets = await asyncio.gather(
-                get_kz_historical_low(appid, initial_kzt=steam_info.get("initial_kzt")),
-                search_all_markets(steam_info["name"], per_market_limit=3),
-            )
+            try:
+                itad_low = await get_kz_historical_low(appid, initial_kzt=steam_info.get("initial_kzt"))
+            except Exception:
+                itad_low = {}
+
+            try:
+                markets = await search_all_markets(steam_info["name"], per_market_limit=3)
+            except Exception:
+                markets = {}
 
             cur_kzt = float(steam_info["final_kzt"])
             cur_rub = convert_kzt_to_rub(cur_kzt, eff_rate)

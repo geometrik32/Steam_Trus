@@ -51,7 +51,7 @@
         background: linear-gradient(-60deg, rgba(164, 208, 7, 0.22) 5%, rgba(45, 75, 40, 0.45) 95%);
       }
       .sh-steam-box.vo-progress {
-        background: linear-gradient(-60deg, rgba(245, 185, 66, 0.2) 5%, rgba(75, 65, 35, 0.45) 95%);
+        background: linear-gradient(-60deg, rgba(245, 158, 11, 0.24) 5%, rgba(85, 55, 25, 0.48) 95%);
       }
       .sh-flex-between {
         display: flex;
@@ -131,7 +131,7 @@
         color: #a4d007;
       }
       .sh-lang-badge.in_progress {
-        color: #f5b942;
+        color: #f59e0b;
       }
 
       /* Список предложений площадок */
@@ -336,6 +336,20 @@
     return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" style="display:block;flex-shrink:0;"><line x1="4" y1="9" x2="4" y2="15"/><line x1="9.3" y1="5" x2="9.3" y2="19"/><line x1="14.6" y1="3" x2="14.6" y2="21"/><line x1="20" y1="8" x2="20" y2="16"/></svg>`;
   }
 
+  function russianLetterSvg(size) {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex-shrink:0;"><line x1="17" y1="4" x2="17" y2="20"/><path d="M17 4H11C8.2 4 6.5 5.9 6.5 8.5S8.2 13 11 13H17"/><line x1="12" y1="13" x2="6.5" y2="20"/></svg>`;
+  }
+
+  function appendLangBadge(cell, svgHtml, tip, isReleased) {
+    if (!cell || cell.querySelector('.sh-lang-badge')) return false;
+    const badge = document.createElement('span');
+    badge.className = `sh-lang-badge ${isReleased ? 'released' : 'in_progress'}`;
+    badge.innerHTML = svgHtml;
+    badge.setAttribute('data-sh-tip', tip);
+    cell.appendChild(badge);
+    return true;
+  }
+
   function renderVoiceoverBanner(voiceovers, purchaseArea) {
     if (!voiceovers.length || document.getElementById('sh-vo-banner')) return;
 
@@ -351,8 +365,8 @@
       <div class="sh-flex-between">
         <div>
           <div class="sh-title" style="display:flex;align-items:center;gap:8px;">
-            <span style="color:${isReleased ? '#a4d007' : '#f5b942'};">${voiceWaveSvg(18)}</span>
-            <span>${isReleased ? 'Есть живая русская озвучка' : 'Живая русская озвучка в разработке'}</span>
+            <span style="color:${isReleased ? '#a4d007' : '#f59e0b'};">${voiceWaveSvg(18)}</span>
+            <span>${isReleased ? 'Есть живая русская озвучка' : 'Русская озвучка в разработке'}</span>
           </div>
           <div class="sh-sub">Студия: ${studios}</div>
         </div>
@@ -380,17 +394,37 @@
       if (!firstCell) continue;
       const langText = firstCell.textContent.trim().toLowerCase();
       if (langText === 'русский' || langText === 'russian') {
-        const checkCells = row.querySelectorAll('td.checkcol');
-        const audioCell = checkCells[1];
-        if (audioCell && !audioCell.querySelector('.sh-lang-badge')) {
-          const badge = document.createElement('span');
-          badge.className = `sh-lang-badge ${isReleased ? 'released' : 'in_progress'}`;
-          badge.innerHTML = voiceWaveSvg(15);
-          badge.setAttribute(
-            'data-sh-tip',
-            isReleased ? `Живая озвучка: ${studios}` : `В разработке: ${studios}`
-          );
-          audioCell.appendChild(badge);
+        let checkCells = row.querySelectorAll('td.checkcol');
+        if (checkCells.length < 3) {
+          row.classList.remove('unsupported');
+          while (firstCell.nextElementSibling) {
+            firstCell.nextElementSibling.remove();
+          }
+          for (let i = 0; i < 3; i += 1) {
+            const td = document.createElement('td');
+            td.className = 'checkcol';
+            row.appendChild(td);
+          }
+          checkCells = row.querySelectorAll('td.checkcol');
+        }
+
+        const textTip = isReleased
+          ? `Перевод текста в озвучке: ${studios}`
+          : `Перевод текста в разработке: ${studios}`;
+        const audioTip = isReleased ? `Живая озвучка: ${studios}` : `В разработке: ${studios}`;
+
+        let marked = false;
+        for (const textCell of [checkCells[0], checkCells[2]]) {
+          if (textCell && !textCell.textContent.trim()) {
+            if (appendLangBadge(textCell, russianLetterSvg(15), textTip, isReleased)) {
+              marked = true;
+            }
+          }
+        }
+        if (appendLangBadge(checkCells[1], voiceWaveSvg(15), audioTip, isReleased)) {
+          marked = true;
+        }
+        if (marked) {
           table.dataset.shMarked = '1';
         }
         break;
@@ -495,12 +529,58 @@
     });
   }
 
+  function hideUnsupportedLanguageNotice(voiceovers) {
+    if (!voiceovers.some((v) => v.status === 'released')) return;
+    const note = document.getElementById('purchase_note');
+    if (!note) return;
+    const text = note.textContent.toLowerCase();
+    if (
+      text.includes('не поддерживается') ||
+      text.includes('не поддерживает ваш язык') ||
+      text.includes('not available in your language') ||
+      text.includes('unsupported')
+    ) {
+      note.style.display = 'none';
+    }
+  }
+
+  function updateRecommendationReason(voiceovers) {
+    if (!voiceovers || !voiceovers.some((v) => v.status === 'released')) return;
+    const reasons = document.querySelectorAll('.reason.against, .reason.no, .recommendation_reasons .reason');
+    for (const reason of reasons) {
+      if (reason.dataset.shUpdated === '1') continue;
+      const text = reason.textContent.toLowerCase();
+      if (
+        text.includes('недоступно на ваших языках') ||
+        text.includes('not available in your languages') ||
+        text.includes('not in your languages')
+      ) {
+        reason.classList.remove('against', 'no');
+        reason.classList.add('for');
+        reason.dataset.shUpdated = '1';
+        const link = reason.querySelector('a');
+        if (link && link.parentElement === reason) {
+          reason.innerHTML = 'Есть живая русская озвучка';
+        } else {
+          reason.textContent = 'Есть живая русская озвучка';
+        }
+      }
+    }
+  }
+
   let appPageInitDone = false;
+  let cachedAppVoiceovers = null;
   async function initAppPage() {
-    if (appPageInitDone) return;
     const appid = getAppIdFromUrl();
     if (!appid) return;
 
+    if (cachedAppVoiceovers) {
+      markLanguageTable(cachedAppVoiceovers);
+      hideUnsupportedLanguageNotice(cachedAppVoiceovers);
+      updateRecommendationReason(cachedAppVoiceovers);
+    }
+
+    if (appPageInitDone) return;
     const purchaseArea = document.querySelector('#game_area_purchase, .game_area_purchase_game_wrapper');
     if (!purchaseArea) return;
     appPageInitDone = true;
@@ -510,8 +590,11 @@
     try {
       const voiceovers = await fetchJson(`/api/voiceovers?appid=${appid}`);
       if (Array.isArray(voiceovers) && voiceovers.length > 0) {
+        cachedAppVoiceovers = voiceovers;
         renderVoiceoverBanner(voiceovers, purchaseArea);
         markLanguageTable(voiceovers);
+        hideUnsupportedLanguageNotice(voiceovers);
+        updateRecommendationReason(voiceovers);
       }
     } catch (_) {}
   }
