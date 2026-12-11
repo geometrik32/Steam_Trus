@@ -13,7 +13,13 @@ from .services.cbr import convert_kzt_to_rub, get_kzt_to_rub_rate
 from .services.http_client import make_client
 from .services.itad import get_kz_historical_low
 from .services.markets import search_all_markets
-from .services.steam import fetch_steam_app_languages, get_steam_app_kz, search_steam_games
+from .services.steam import (
+    fetch_steam_app_languages,
+    fetch_steam_app_languages_batch,
+    get_steam_app_kz,
+    resolve_steam_header_image,
+    search_steam_games,
+)
 from .services.seed_voiceovers import (
     seed_from_coolgames,
     seed_from_gameloc,
@@ -27,7 +33,7 @@ from .services.telegram_bot import (
     weekly_scheduler_loop,
 )
 from .services.voiceover_watcher import check_studio_news, seed_from_telegram_channels
-from .services.wishlist import check_wishlist_records
+from .services.wishlist import backfill_wishlist_covers, check_wishlist_records
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -35,6 +41,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    _schedule_cover_backfill()
     tasks = [
         asyncio.create_task(telegram_polling_loop()),
         asyncio.create_task(weekly_scheduler_loop()),
@@ -44,9 +51,10 @@ async def lifespan(_app: FastAPI):
     finally:
         for t in tasks:
             t.cancel()
-        if _lang_worker_task and not _lang_worker_task.done():
-            _lang_worker_task.cancel()
-            tasks.append(_lang_worker_task)
+        for bg in (_lang_worker_task, _cover_backfill_task):
+            if bg and not bg.done():
+                bg.cancel()
+                tasks.append(bg)
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
@@ -91,6 +99,13 @@ class LibraryVoiceoversRequest(BaseModel):
 
 _pending_lang_appids: set[int] = set()
 _lang_worker_task: asyncio.Task | None = None
+_cover_backfill_task: asyncio.Task | None = None
+
+
+def _schedule_cover_backfill() -> None:
+    global _cover_backfill_task
+    if _cover_backfill_task is None or _cover_backfill_task.done():
+        _cover_backfill_task = asyncio.create_task(backfill_wishlist_covers())
 
 
 async def _run_language_scanner() -> None:
@@ -320,14 +335,18 @@ async def list_wishlist_history():
         rows = conn.execute(
             """
             SELECT steam_appid, game_name, best_steam_kzt, best_steam_rub, itad_low_kzt,
-                   best_plati_rub, best_ggsel_rub, last_notified_price_rub, last_notified_at, updated_at
+                   best_plati_rub, best_ggsel_rub, last_notified_price_rub, last_notified_at,
+                   cover_url, updated_at
             FROM wishlist_price_history
             ORDER BY game_name ASC
             """
         ).fetchall()
     items = []
+    has_missing_covers = False
     for r in rows:
         d = dict(r)
+        if not d.get("cover_url") and int(d.get("steam_appid") or 0) > 0:
+            has_missing_covers = True
         steamdb_rub = convert_kzt_to_rub(float(d["itad_low_kzt"]), eff) if d.get("itad_low_kzt") is not None else None
         d["steamdb_low_rub"] = steamdb_rub
         candidates = []
@@ -342,7 +361,32 @@ async def list_wishlist_history():
         else:
             d["overall_min_rub"], d["overall_min_source"] = None, ""
         items.append(d)
+    if has_missing_covers:
+        _schedule_cover_backfill()
     return {"rate": rate_info, "items": items}
+
+
+@app.get("/api/wishlist/{appid}/cover")
+async def resolve_wishlist_cover(appid: int, refresh: bool = False):
+    if appid <= 0:
+        return {"cover_url": ""}
+    if not refresh:
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT cover_url FROM wishlist_price_history WHERE steam_appid = ?",
+                (appid,),
+            ).fetchone()
+        if row and row["cover_url"]:
+            return {"cover_url": row["cover_url"]}
+
+    cover_url = await resolve_steam_header_image(appid, skip_head=refresh)
+    if cover_url:
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE wishlist_price_history SET cover_url = ? WHERE steam_appid = ?",
+                (cover_url, appid),
+            )
+    return {"cover_url": cover_url}
 
 
 @app.get("/api/prices/search")
@@ -485,7 +529,31 @@ async def check_library_voiceovers(payload: LibraryVoiceoversRequest):
 
     missing = [a for a in unique_appids if a not in known_rows]
     if missing:
-        _pending_lang_appids.update(missing)
+        fetched = await fetch_steam_app_languages_batch(missing)
+        if fetched:
+            now = utc_now_iso()
+            with get_conn() as conn:
+                conn.executemany(
+                    """
+                    INSERT INTO steam_app_languages (steam_appid, has_ru_audio, has_ru_text, status, checked_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(steam_appid) DO UPDATE SET
+                        has_ru_audio = excluded.has_ru_audio,
+                        has_ru_text = excluded.has_ru_text,
+                        status = excluded.status,
+                        checked_at = excluded.checked_at
+                    """,
+                    [
+                        (aid, int(has_audio), int(has_text), st, now)
+                        for aid, (has_audio, has_text, st) in fetched.items()
+                    ],
+                )
+            for aid, (has_audio, _has_text, _st) in fetched.items():
+                known_rows[aid] = int(has_audio)
+
+    still_missing = [a for a in unique_appids if a not in known_rows]
+    if still_missing:
+        _pending_lang_appids.update(still_missing)
         if _lang_worker_task is None or _lang_worker_task.done():
             _lang_worker_task = asyncio.create_task(_run_language_scanner())
 
@@ -496,5 +564,5 @@ async def check_library_voiceovers(payload: LibraryVoiceoversRequest):
         "official_audio_appids": official_audio_appids,
         "fan_released": fan_released,
         "checked_count": len(known_rows),
-        "pending_count": len(missing),
+        "pending_count": len(still_missing),
     }

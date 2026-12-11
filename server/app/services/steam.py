@@ -1,3 +1,4 @@
+import json
 import re
 from typing import Any
 
@@ -62,6 +63,34 @@ async def get_steam_app_kz(appid: int) -> dict[str, Any] | None:
     }
 
 
+async def resolve_steam_header_image(
+    appid: int, client: Any | None = None, *, skip_head: bool = False
+) -> str:
+    """Return a working Steam header image URL, falling back to appdetails for hashed assets."""
+    if appid <= 0:
+        return ""
+    default_cover = f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg"
+    if not skip_head:
+        try:
+            if client is not None:
+                head_resp = await client.head(default_cover, follow_redirects=True)
+            else:
+                async with make_client(use_proxy=True, timeout=8.0) as tmp_client:
+                    head_resp = await tmp_client.head(default_cover, follow_redirects=True)
+            if head_resp.status_code == 200:
+                return default_cover
+        except Exception:
+            pass
+
+    try:
+        details = await get_steam_app_kz(appid)
+        if details and details.get("header_image"):
+            return str(details["header_image"])
+    except Exception:
+        pass
+    return ""
+
+
 def parse_russian_language_support(supported_languages: str) -> tuple[bool, bool]:
     """Return (has_ru_audio, has_ru_text) from Steam appdetails supported_languages HTML."""
     if not supported_languages:
@@ -104,6 +133,50 @@ async def fetch_steam_app_languages(
     supported = data.get("supported_languages") or ""
     has_audio, has_text = parse_russian_language_support(supported)
     return has_audio, has_text, "ok"
+
+
+async def fetch_steam_app_languages_batch(
+    appids: list[int],
+) -> dict[int, tuple[bool, bool, str]]:
+    """Batch-fetch official Russian audio/text support via Steam IStoreBrowseService/GetItems (100 per call)."""
+    results: dict[int, tuple[bool, bool, str]] = {}
+    if not appids:
+        return results
+
+    url = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/"
+    async with make_client(use_proxy=True, timeout=15.0) as client:
+        for i in range(0, len(appids), 100):
+            chunk = appids[i : i + 100]
+            payload = {
+                "ids": [{"appid": int(a)} for a in chunk],
+                "context": {"language": "russian", "country_code": "KZ"},
+                "data_request": {"include_supported_languages": True},
+            }
+            try:
+                resp = await client.get(url, params={"input_json": json.dumps(payload)})
+                if resp.status_code != 200:
+                    continue
+                data = resp.json()
+            except Exception:
+                continue
+
+            seen_in_chunk: set[int] = set()
+            for item in (data.get("response") or {}).get("store_items") or []:
+                aid = int(item.get("appid") or 0)
+                if aid <= 0:
+                    continue
+                seen_in_chunk.add(aid)
+                langs = item.get("supported_languages") or []
+                ru = next((l for l in langs if l.get("elanguage") == 8), None)
+                has_audio = bool(ru and ru.get("full_audio"))
+                has_text = bool(ru and (ru.get("supported") or ru.get("subtitles") or has_audio))
+                results[aid] = (has_audio, has_text, "ok")
+
+            for aid in chunk:
+                if aid not in seen_in_chunk:
+                    results[aid] = (False, False, "unavailable")
+
+    return results
 
 
 async def search_steam_games(query: str, limit: int = 8) -> list[dict[str, Any]]:

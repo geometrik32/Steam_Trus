@@ -7,7 +7,7 @@ from .cbr import convert_kzt_to_rub, get_kzt_to_rub_rate
 from .http_client import make_client
 from .itad import get_kz_historical_low
 from .markets import search_all_markets
-from .steam import get_steam_app_kz
+from .steam import get_steam_app_kz, resolve_steam_header_image
 
 
 async def fetch_steam_wishlist_appids(steam_id: str) -> list[int]:
@@ -111,13 +111,16 @@ async def check_wishlist_records() -> dict[str, Any]:
                 notified_rub = best_candidate_rub if reasons else last_notified_rub
                 notified_at = utc_now_iso() if reasons else (prev["last_notified_at"] if prev else None)
 
+                cover_url = str(steam_info.get("header_image") or "")
+
                 conn.execute(
                     """
                     INSERT INTO wishlist_price_history (
                         steam_appid, game_name, best_steam_kzt, best_steam_rub, itad_low_kzt,
-                        best_plati_rub, best_ggsel_rub, last_notified_price_rub, last_notified_at, updated_at
+                        best_plati_rub, best_ggsel_rub, last_notified_price_rub, last_notified_at,
+                        cover_url, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(steam_appid) DO UPDATE SET
                         game_name = excluded.game_name,
                         best_steam_kzt = excluded.best_steam_kzt,
@@ -127,6 +130,10 @@ async def check_wishlist_records() -> dict[str, Any]:
                         best_ggsel_rub = excluded.best_ggsel_rub,
                         last_notified_price_rub = excluded.last_notified_price_rub,
                         last_notified_at = excluded.last_notified_at,
+                        cover_url = CASE
+                            WHEN excluded.cover_url != '' THEN excluded.cover_url
+                            ELSE wishlist_price_history.cover_url
+                        END,
                         updated_at = excluded.updated_at
                     """,
                     (
@@ -139,6 +146,7 @@ async def check_wishlist_records() -> dict[str, Any]:
                         new_best_ggsel,
                         notified_rub,
                         notified_at,
+                        cover_url,
                         utc_now_iso(),
                     ),
                 )
@@ -161,3 +169,39 @@ async def check_wishlist_records() -> dict[str, Any]:
             continue
 
     return {"checked": checked, "alerts": alerts}
+
+
+async def backfill_wishlist_covers() -> int:
+    """Populate missing cover_url values for existing wishlist_price_history rows."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT steam_appid FROM wishlist_price_history WHERE cover_url = '' AND steam_appid > 0"
+        ).fetchall()
+    appids = [int(r["steam_appid"]) for r in rows]
+    if not appids:
+        return 0
+
+    updated = 0
+    async with make_client(use_proxy=True, timeout=8.0) as client:
+        for appid in appids:
+            default_cover = f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg"
+            cover_url = ""
+            try:
+                head_resp = await client.head(default_cover, follow_redirects=True)
+                if head_resp.status_code == 200:
+                    cover_url = default_cover
+            except Exception:
+                pass
+
+            if not cover_url:
+                cover_url = await resolve_steam_header_image(appid, client=client, skip_head=True)
+                await asyncio.sleep(0.25)
+
+            if cover_url:
+                with get_conn() as conn:
+                    conn.execute(
+                        "UPDATE wishlist_price_history SET cover_url = ? WHERE steam_appid = ? AND cover_url = ''",
+                        (cover_url, appid),
+                    )
+                updated += 1
+    return updated

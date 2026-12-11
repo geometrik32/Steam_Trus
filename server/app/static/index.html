@@ -618,6 +618,25 @@
         .replace(/"/g, '&quot;');
     }
 
+    async function handleWlImgError(img, appid) {
+      if (img.dataset.retried || !appid) {
+        img.style.display = 'none';
+        return;
+      }
+      img.dataset.retried = '1';
+      try {
+        const res = await fetch(`/api/wishlist/${appid}/cover?refresh=1`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.cover_url && data.cover_url !== img.src) {
+            img.src = data.cover_url;
+            return;
+          }
+        }
+      } catch (_) {}
+      img.style.display = 'none';
+    }
+
     function renderWishlist() {
       const q = ($('wlSearch').value || '').trim().toLowerCase();
       const filtered = q
@@ -633,9 +652,10 @@
       }
       el.innerHTML = filtered.map(x => {
         const safeName = escapeHtml(x.game_name);
-        const imgSrc = x.steam_appid > 0
+        const rawCover = x.cover_url || (x.steam_appid > 0
           ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${x.steam_appid}/header.jpg`
-          : '';
+          : '');
+        const imgSrc = escapeHtml(rawCover);
         const chips = [];
         if (x.best_steam_rub != null) chips.push(`<span class="wl-chip">Steam: ${Math.round(x.best_steam_rub).toLocaleString('ru-RU')} ₽</span>`);
         if (x.steamdb_low_rub != null) chips.push(`<span class="wl-chip">SteamDB: ${x.steamdb_low_rub.toLocaleString('ru-RU')} ₽</span>`);
@@ -651,7 +671,7 @@
         return `
           <div class="wl-card">
             <div class="wl-cover">
-              ${imgSrc ? `<img src="${imgSrc}" loading="lazy" onerror="this.style.display='none'" alt="" />` : ''}
+              ${imgSrc ? `<img src="${imgSrc}" loading="lazy" onerror="handleWlImgError(this, ${x.steam_appid})" alt="" />` : ''}
             </div>
             <div class="wl-body">
               <div class="wl-title">${safeName}</div>

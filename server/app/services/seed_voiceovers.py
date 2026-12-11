@@ -6,7 +6,7 @@ from typing import Any
 
 from ..db import get_conn, utc_now_iso
 from .http_client import make_client
-from .steam import get_steam_app_kz, pick_best_steam_match, search_steam_games
+from .steam import get_steam_app_kz, pick_best_steam_match, resolve_steam_header_image, search_steam_games
 
 GAMESVOICE_API = "https://api.gamesvoice.ru/api/products"
 COOLGAMES_URL = "https://cool-games.info/rus"
@@ -15,22 +15,7 @@ TAG_RE = re.compile(r"<[^>]+>")
 
 async def _resolve_cover_url(client, appid: int, preview: str) -> str:
     """Возвращает рабочую ссылку на постер игры (Steam header, appdetails или preview студии)."""
-    default_cover = f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg"
-    try:
-        head_resp = await client.head(default_cover, follow_redirects=True)
-        if head_resp.status_code == 200:
-            return default_cover
-    except Exception:
-        pass
-
-    try:
-        details = await get_steam_app_kz(appid)
-        if details and details.get("header_image"):
-            return str(details["header_image"])
-    except Exception:
-        pass
-
-    return preview
+    return (await resolve_steam_header_image(appid, client=client)) or preview
 
 
 async def seed_from_gamesvoice() -> dict[str, Any]:

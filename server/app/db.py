@@ -109,6 +109,7 @@ def init_db() -> None:
                 best_ggsel_rub REAL,
                 last_notified_price_rub REAL,
                 last_notified_at TEXT,
+                cover_url TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL
             );
 
@@ -169,6 +170,9 @@ def init_db() -> None:
         v_cols = [r["name"] for r in conn.execute("PRAGMA table_info(voiceovers)").fetchall()]
         if "cover_url" not in v_cols:
             conn.execute("ALTER TABLE voiceovers ADD COLUMN cover_url TEXT NOT NULL DEFAULT ''")
+        w_cols = [r["name"] for r in conn.execute("PRAGMA table_info(wishlist_price_history)").fetchall()]
+        if "cover_url" not in w_cols:
+            conn.execute("ALTER TABLE wishlist_price_history ADD COLUMN cover_url TEXT NOT NULL DEFAULT ''")
 
 
 @contextmanager
