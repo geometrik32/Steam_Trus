@@ -21,8 +21,47 @@
       }
       voiceoversByApp = map;
       lastFetchTs = Date.now();
-    } catch (_) {}
+    } catch (e) {
+      console.error('[SteamHub] fetch voiceovers error:', e);
+    }
     return voiceoversByApp;
+  }
+
+  function getOwnedAppIds() {
+    const ownedIds = new Set();
+    const cs = window.collectionStore;
+    if (cs && cs.allAppsCollection) {
+      const col = cs.allAppsCollection;
+      const sources = [col.allApps, col.apps, col.m_rgApps];
+      for (const src of sources) {
+        if (!src) continue;
+        try {
+          if (typeof src.keys === 'function' && src instanceof Map) {
+            for (const k of src.keys()) if (Number(k) > 0) ownedIds.add(Number(k));
+          } else if (typeof src.values === 'function') {
+            for (const v of src.values()) {
+              const id = Number(v && (v.appid || v.m_appId || v));
+              if (id > 0) ownedIds.add(id);
+            }
+          } else if (Array.isArray(src)) {
+            for (const v of src) {
+              const id = Number(v && (v.appid || v.m_appId || v));
+              if (id > 0) ownedIds.add(id);
+            }
+          }
+        } catch (_) {}
+      }
+    }
+    if (!ownedIds.size && window.appStore && window.appStore.m_mapApps) {
+      try {
+        for (const [k, app] of window.appStore.m_mapApps.entries()) {
+          if (app && typeof app.BIsOwned === 'function' ? app.BIsOwned() : true) {
+            if (Number(k) > 0) ownedIds.add(Number(k));
+          }
+        }
+      } catch (_) {}
+    }
+    return ownedIds;
   }
 
   // --- 1. Автообновление двух коллекций: «Русская озвучка» и «Фанатская озвучка» ---
@@ -38,7 +77,10 @@
       if (!col && typeof cs.NewUnsavedCollection === 'function') {
         col = cs.NewUnsavedCollection(collectionName, undefined, []);
       }
-      if (!col) return;
+      if (!col) {
+        console.error('[SteamHub] collection not found/created:', collectionName);
+        return;
+      }
 
       const currentSet = new Set();
       if (col.apps && typeof col.apps.keys === 'function') {
@@ -48,12 +90,15 @@
       }
 
       const toAdd = targetAppIds.filter((id) => !currentSet.has(id));
+      console.error(`[SteamHub] collection "${collectionName}": current=${currentSet.size}, target=${targetAppIds.length}, toAdd=${toAdd.length}`);
       if (!toAdd.length) return;
 
       if (typeof col.AsDragDropCollection === 'function') {
         const ddc = col.AsDragDropCollection();
         if (ddc && typeof ddc.AddApps === 'function') {
           ddc.AddApps(toAdd);
+        } else {
+          console.error('[SteamHub] AddApps missing on ddc');
         }
       } else if (typeof cs.AddAppsToCollection === 'function') {
         cs.AddAppsToCollection(col.id, toAdd);
@@ -61,30 +106,19 @@
 
       if (typeof col.Save === 'function') {
         await col.Save();
+        console.error(`[SteamHub] saved "${collectionName}"`);
       }
     } catch (e) {
-      console.warn('[SteamHub] Collection sync error:', collectionName, e);
+      console.error('[SteamHub] Collection sync error:', collectionName, e);
     }
   }
 
+  let collectionsSyncedOnce = false;
   async function syncCollections() {
-    const cs = window.collectionStore;
-    if (!cs || !cs.allAppsCollection) return;
-    const allApps = cs.allAppsCollection.allApps || cs.allAppsCollection.apps;
-    if (!allApps) return;
-
+    const ownedIds = getOwnedAppIds();
     const map = await loadVoiceoversMap();
-    if (!map.size) return;
-
-    const ownedIds = new Set();
-    try {
-      const iter = typeof allApps.values === 'function' ? allApps.values() : allApps;
-      for (const app of iter) {
-        const id = Number(app && (app.appid || app.m_appId || app));
-        if (id > 0) ownedIds.add(id);
-      }
-    } catch (_) {}
-    if (!ownedIds.size) return;
+    console.error(`[SteamHub] syncCollections check: owned=${ownedIds.size}, voiceovers=${map.size}`);
+    if (!ownedIds.size || !map.size) return false;
 
     const rusIds = [];
     const fanIds = [];
@@ -101,6 +135,8 @@
 
     await syncCollectionByName('Русская озвучка', rusIds);
     await syncCollectionByName('Фанатская озвучка', fanIds);
+    collectionsSyncedOnce = true;
+    return true;
   }
 
   // --- 2. Компактная плашка в шапке игры в Библиотеке Steam (слева от ⚙ ℹ ♥) ---
@@ -142,9 +178,20 @@
   }
 
   function detectAppIdInLibDoc(doc) {
-    const imgs = doc.querySelectorAll('img[src*="/steam/apps/"]');
+    try {
+      const href = doc.location ? doc.location.href : '';
+      const hm = href.match(/\/library\/app\/(\d+)/);
+      if (hm) return parseInt(hm[1], 10);
+    } catch (_) {}
+
+    const imgs = doc.querySelectorAll('img[src*="/apps/"]');
     for (const img of imgs) {
-      const m = (img.getAttribute('src') || '').match(/\/steam\/apps\/(\d+)\/(?:library_hero|logo)/);
+      const m = (img.getAttribute('src') || '').match(/\/apps\/(\d+)\/(?:library_hero|logo|header)/);
+      if (m) return parseInt(m[1], 10);
+    }
+    const bgEls = doc.querySelectorAll('[style*="/apps/"]');
+    for (const el of bgEls) {
+      const m = (el.getAttribute('style') || '').match(/\/apps\/(\d+)\//);
       if (m) return parseInt(m[1], 10);
     }
     return null;
@@ -162,16 +209,15 @@
   }
 
   function findHeaderRightAnchor(doc) {
-    // 1. Ищем панель с кнопкой «Играть» / PlaySection
     const playBar = doc.querySelector('[class*="appdetailsplaysection_"], [class*="AppDetailsPlaySection"]');
     const scope = playBar || doc.body;
     const winW = doc.defaultView ? doc.defaultView.innerWidth : 1200;
 
-    // 2. Ищем кнопки в правой части шапки (⚙, 🎮, ℹ, ♥) по координатам и SVG
-    const candidates = Array.from(scope.querySelectorAll('button, [role="button"]')).filter((el) => {
+    const candidates = Array.from(scope.querySelectorAll('button, [role="button"], div')).filter((el) => {
       if (el.id === 'sh-lib-voice-pill') return false;
+      if (!el.querySelector('svg')) return false;
       const r = el.getBoundingClientRect();
-      return r.width >= 20 && r.width <= 60 && r.height >= 20 && r.height <= 60 && r.left > winW * 0.6 && r.top > 120 && r.top < 600;
+      return r.width >= 22 && r.width <= 54 && r.height >= 22 && r.height <= 48 && r.left > winW * 0.65 && r.top > 80 && r.top < 700;
     });
 
     if (!candidates.length) return null;
@@ -179,6 +225,7 @@
     return candidates[0];
   }
 
+  let lastLoggedAppId = null;
   function updateLibraryHeaderBadge() {
     const docs = [];
     if (window.g_PopupManager && typeof window.g_PopupManager.GetPopups === 'function') {
@@ -200,6 +247,10 @@
       }
 
       const entries = voiceoversByApp.get(appid);
+      if (lastLoggedAppId !== appid) {
+        lastLoggedAppId = appid;
+        console.error(`[SteamHub] lib appid=${appid}, hasVoice=${Boolean(entries && entries.length)}, docs=${docs.length}`);
+      }
       if (!entries || !entries.length) {
         if (existing) existing.remove();
         continue;
@@ -209,7 +260,10 @@
       if (existing) existing.remove();
 
       const anchor = findHeaderRightAnchor(doc);
-      if (!anchor || !anchor.parentElement) continue;
+      if (!anchor || !anchor.parentElement) {
+        console.error('[SteamHub] header anchor not found for appid=', appid);
+        continue;
+      }
 
       injectLibStyles(doc);
       const released = entries.filter((e) => e.status === 'released');
@@ -232,26 +286,25 @@
       });
 
       anchor.parentElement.insertBefore(pill, anchor);
+      console.error('[SteamHub] inserted pill for appid=', appid);
     }
   }
 
   function startMain() {
-    console.error('[SteamHub] startMain called');
-    loadVoiceoversMap().then((m) => {
-      console.error('[SteamHub] voiceovers loaded:', m.size);
+    console.error('[SteamHub] startMain v2');
+    loadVoiceoversMap().then(() => {
       let attempts = 0;
-      const waitStores = setInterval(() => {
+      const waitStores = setInterval(async () => {
         attempts += 1;
-        if (window.collectionStore && window.collectionStore.allAppsCollection) {
+        const ok = await syncCollections();
+        if (ok) {
           clearInterval(waitStores);
-          console.error('[SteamHub] stores ready, syncing collections');
-          syncCollections();
           setInterval(syncCollections, 12 * 3600 * 1000);
-        } else if (attempts > 30) {
+        } else if (attempts > 40) {
           clearInterval(waitStores);
-          console.error('[SteamHub] stores timeout');
+          console.error('[SteamHub] owned apps timeout');
         }
-      }, 1500);
+      }, 2000);
 
       setInterval(updateLibraryHeaderBadge, 1200);
     });
