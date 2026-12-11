@@ -28,6 +28,22 @@
     return voiceoversByApp;
   }
 
+  async function fetchOfficialRussianAudioIds(ownedIds) {
+    try {
+      const res = await fetch(`${SERVER_URL}/api/library/voiceovers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ appids: ownedIds }),
+      });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data.official_audio_appids) ? data.official_audio_appids.map(Number).filter((x) => x > 0) : [];
+    } catch (e) {
+      console.error('[SteamHub] fetch official ru audio error:', e);
+      return [];
+    }
+  }
+
   function getOwnedAppsMap() {
     const ownedMap = new Map();
     const cs = window.collectionStore;
@@ -103,10 +119,7 @@
       if (!col && typeof cs.NewUnsavedCollection === 'function') {
         col = cs.NewUnsavedCollection(collectionName, undefined, []);
       }
-      if (!col) {
-        console.error('[SteamHub] collection not found/created:', collectionName);
-        return;
-      }
+      if (!col) return;
 
       const currentSet = new Set();
       if (col.apps && typeof col.apps.keys === 'function') {
@@ -116,18 +129,14 @@
       }
 
       const toAddIds = targetAppIds.filter((id) => !currentSet.has(id));
-      console.error(`[SteamHub] collection "${collectionName}": current=${currentSet.size}, target=${targetAppIds.length}, toAdd=${toAddIds.length}`);
       if (!toAddIds.length) return;
 
-      // В Steam sp.js метод DragDropCollection.AddApps(Z) читает Q.appid у каждого элемента Z!
       const toAddOverviews = toAddIds.map((id) => resolveAppOverview(id, ownedMap));
 
       if (typeof col.AsDragDropCollection === 'function') {
         const ddc = col.AsDragDropCollection();
         if (ddc && typeof ddc.AddApps === 'function') {
           ddc.AddApps(toAddOverviews);
-        } else {
-          console.error('[SteamHub] AddApps missing on ddc');
         }
       } else if (typeof cs.AddOrRemoveApp === 'function' && col.id) {
         cs.AddOrRemoveApp(toAddIds, true, col.id);
@@ -137,7 +146,7 @@
         await col.Save();
       }
       const afterSize = col.apps && typeof col.apps.size === 'number' ? col.apps.size : -1;
-      console.error(`[SteamHub] saved "${collectionName}": afterSize=${afterSize}`);
+      console.error(`[SteamHub] synced "${collectionName}": added=${toAddIds.length}, total=${afterSize}`);
     } catch (e) {
       console.error('[SteamHub] Collection sync error:', collectionName, e);
     }
@@ -146,30 +155,37 @@
   async function syncCollections() {
     const ownedMap = getOwnedAppsMap();
     const map = await loadVoiceoversMap();
-    console.error(`[SteamHub] syncCollections check: owned=${ownedMap.size}, voiceovers=${map.size}`);
     if (!ownedMap.size || !map.size) return false;
 
-    const rusIds = [];
-    const fanIds = [];
+    const ownedIds = Array.from(ownedMap.keys());
+    const officialRuIds = await fetchOfficialRussianAudioIds(ownedIds);
+
+    const rusSet = new Set(officialRuIds.filter((id) => ownedMap.has(id)));
+    const fanSet = new Set();
 
     for (const [appid, entries] of map.entries()) {
       if (!ownedMap.has(appid)) continue;
       const released = entries.filter((e) => e.status === 'released');
       if (!released.length) continue;
 
-      rusIds.push(appid);
+      rusSet.add(appid);
       const hasFan = released.some((e) => e.studio_name !== 'Официальная (вне Steam)');
-      if (hasFan) fanIds.push(appid);
+      if (hasFan) fanSet.add(appid);
     }
 
-    await syncCollectionByName('Русская озвучка', rusIds, ownedMap);
-    await syncCollectionByName('Фанатская озвучка', fanIds, ownedMap);
+    await syncCollectionByName('Русская озвучка', Array.from(rusSet), ownedMap);
+    await syncCollectionByName('Фанатская озвучка', Array.from(fanSet), ownedMap);
     return true;
   }
 
-  // --- 2. Компактная плашка в шапке игры в Библиотеке Steam (слева от ⚙ 🎮 ℹ ♥) ---
+  // --- 2. Кнопка озвучки в шапке игры в точном стиле Steam (слева от ⚙ 🎮 ℹ ♥) ---
+  function voiceWaveSvg(size) {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" style="display:block;flex-shrink:0;"><line x1="4" y1="9" x2="4" y2="15"/><line x1="9.3" y1="5" x2="9.3" y2="19"/><line x1="14.6" y1="3" x2="14.6" y2="21"/><line x1="20" y1="8" x2="20" y2="16"/></svg>`;
+  }
+
   function injectLibStyles(doc) {
-    if (doc.getElementById('sh-lib-styles')) return;
+    const existing = doc.getElementById('sh-lib-styles');
+    if (existing) existing.remove();
     const st = doc.createElement('style');
     st.id = 'sh-lib-styles';
     st.textContent = `
@@ -179,31 +195,36 @@
         justify-content: center;
         gap: 6px;
         height: 32px;
-        padding: 0 12px;
+        padding: 0 11px;
         margin-right: 8px;
-        border-radius: 2px;
+        border-radius: 3px;
         font-family: "Motiva Sans", Arial, sans-serif;
         font-size: 12px;
-        font-weight: 600;
-        letter-spacing: 0.02em;
+        font-weight: 500;
+        letter-spacing: 0.01em;
         cursor: pointer;
-        border: 1px solid rgba(255,255,255,0.16);
-        transition: filter 0.15s ease, background 0.15s ease;
+        border: none;
+        background: rgba(255, 255, 255, 0.1);
+        color: rgba(255, 255, 255, 0.78);
+        transition: background 0.15s ease-out, color 0.15s ease-out;
         white-space: nowrap;
         flex-shrink: 0;
         box-sizing: border-box;
         align-self: center;
       }
-      .sh-lib-pill:hover { filter: brightness(1.18); }
-      .sh-lib-pill.released {
-        background: rgba(76, 135, 34, 0.58);
-        border-color: rgba(164, 208, 7, 0.58);
-        color: #d2efa9;
+      .sh-lib-pill:hover {
+        background: rgba(255, 255, 255, 0.18);
+        color: #ffffff;
       }
-      .sh-lib-pill.in_progress {
-        background: rgba(165, 118, 28, 0.52);
-        border-color: rgba(245, 185, 66, 0.58);
-        color: #ffefc7;
+      .sh-lib-pill .sh-wave-icon {
+        display: inline-flex;
+        align-items: center;
+      }
+      .sh-lib-pill.released .sh-wave-icon {
+        color: #a4d007;
+      }
+      .sh-lib-pill.in_progress .sh-wave-icon {
+        color: #f59e0b;
       }
     `;
     doc.head.appendChild(st);
@@ -269,11 +290,9 @@
   }
 
   function findMenuButtonContainers(doc) {
-    // Точный хеш MenuButtonContainer из steamui/sp.js (обёртка кнопки ⚙ внутри AppButtonsContainer)
     const byHash = Array.from(doc.querySelectorAll('._3oddBTkj_FjknCgBnPqcmQ'));
     if (byHash.length) return byHash;
 
-    // Резервный поиск по aria-label кнопки «Управление» / «Manage», на случай обновления хешей Steam
     const byAria = Array.from(doc.querySelectorAll('[aria-label="Управление"], [aria-label="Manage"]'));
     return byAria.map((el) => el.parentElement).filter(Boolean);
   }
@@ -283,7 +302,6 @@
     for (const p of pills) p.remove();
   }
 
-  let lastLoggedAppId = null;
   function updateLibraryHeaderBadge() {
     const docs = [];
     if (window.g_PopupManager && typeof window.g_PopupManager.GetPopups === 'function') {
@@ -309,20 +327,17 @@
       }
 
       const entries = voiceoversByApp.get(appid);
-      if (lastLoggedAppId !== appid) {
-        lastLoggedAppId = appid;
-        console.error(`[SteamHub] lib appid=${appid}, hasVoice=${Boolean(entries && entries.length)}, anchors=${anchors.length}`);
-      }
-
       if (!entries || !entries.length) {
         removeAllPills(doc);
         continue;
       }
 
-      injectLibStyles(doc);
+      if (!doc.getElementById('sh-lib-styles')) {
+        injectLibStyles(doc);
+      }
+
       const primary = pickPrimaryVoiceover(entries);
       const isReleased = primary.status === 'released';
-      const studios = Array.from(new Set(entries.map((e) => e.studio_name).filter(Boolean))).join(', ');
 
       for (const anchor of anchors) {
         const parent = anchor.parentElement;
@@ -336,17 +351,13 @@
         pill.type = 'button';
         pill.dataset.appid = String(appid);
         pill.className = `sh-lib-pill ${isReleased ? 'released' : 'in_progress'}`;
-        pill.textContent = isReleased ? '🎙 Озвучка' : '🎙 Скоро';
-        pill.title = isReleased
-          ? `Русская озвучка (${studios}) — нажми, чтобы скачать`
-          : `Озвучка в разработке (${studios})`;
+        pill.innerHTML = `<span class="sh-wave-icon">${voiceWaveSvg(15)}</span><span>${isReleased ? 'Озвучка' : 'Скоро'}</span>`;
         pill.addEventListener('click', (e) => {
           e.stopPropagation();
           if (primary.download_url) openExternalUrl(primary.download_url);
         });
 
         parent.insertBefore(pill, anchor);
-        console.error('[SteamHub] inserted pill for appid=', appid);
       }
     }
   }
@@ -367,7 +378,6 @@
   }
 
   function startMain() {
-    console.error('[SteamHub] startMain v3');
     loadVoiceoversMap().then(() => {
       let attempts = 0;
       const waitStores = setInterval(async () => {
@@ -379,7 +389,6 @@
           setInterval(syncCollections, 12 * 3600 * 1000);
         } else if (attempts > 40) {
           clearInterval(waitStores);
-          console.error('[SteamHub] owned apps timeout');
         }
       }, 2000);
 
