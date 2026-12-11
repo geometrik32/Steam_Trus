@@ -156,6 +156,8 @@ def _format_deal_card(
     deal_source: str,
     deal_url: str,
     cover_url: str = "",
+    local_min_rub: int | None = None,
+    is_alert: bool = False,
 ) -> tuple[str, str | None]:
     """Format a single game deal card as (caption_html, photo_url)."""
     safe_name = html.escape(name)
@@ -171,11 +173,17 @@ def _format_deal_card(
     resolved_deal_url = deal_url.strip() or (steam_url if deal_source == "Steam" else "")
     source_label = f'<a href="{html.escape(resolved_deal_url)}">{safe_source}</a>' if resolved_deal_url else safe_source
 
-    caption = (
-        f"{title_line}\n\n"
-        f"📉 {steamdb_label}: {low_price}\n"
-        f"🔥 Выгоднее — {source_label}: {best_price}"
-    )
+    body_lines = [
+        title_line,
+        "",
+        f"📉 {steamdb_label}: {low_price}",
+    ]
+    if local_min_rub is not None:
+        body_lines.append(f"📌 Локальный минимум: <b>{local_min_rub} ₽</b>")
+
+    action_prefix = "🔥 Выгоднее" if is_alert else "💰 Сейчас мин."
+    body_lines.append(f"{action_prefix} — {source_label}: {best_price}")
+    caption = "\n".join(body_lines)
 
     resolved_cover = cover_url.strip()
     if not resolved_cover and appid > 0:
@@ -219,6 +227,8 @@ async def build_wishlist_deals_cards() -> list[tuple[str, str | None]]:
                 deal_source=str(d.get("deal_source") or "—"),
                 deal_url=str(d.get("deal_url") or ""),
                 cover_url=str(d.get("cover_url") or ""),
+                local_min_rub=d.get("local_min_rub"),
+                is_alert=False,
             )
         )
 
@@ -247,7 +257,11 @@ def build_wishlist_alert_cards(alerts: list[dict[str, Any]]) -> list[tuple[str, 
                 (int(offer["price_rub"]), str(offer.get("market") or "—"), str(offer.get("url") or ""))
             )
 
-        if candidates:
+        if a.get("best_candidate_rub") is not None:
+            best_price = int(a["best_candidate_rub"])
+            best_source = str(a.get("best_candidate_source") or "—")
+            best_url = str(a.get("best_candidate_url") or "")
+        elif candidates:
             best_price, best_source, best_url = min(candidates, key=lambda x: x[0])
         else:
             best_price, best_source, best_url = None, "—", ""
@@ -261,6 +275,8 @@ def build_wishlist_alert_cards(alerts: list[dict[str, Any]]) -> list[tuple[str, 
                 deal_source=best_source,
                 deal_url=best_url,
                 cover_url=str(a.get("cover_url") or ""),
+                local_min_rub=a.get("prev_local_min_rub"),
+                is_alert=True,
             )
         )
     return cards

@@ -57,16 +57,33 @@ async def check_wishlist_records() -> dict[str, Any]:
         except Exception:
             continue
 
-    try:
-        itad_lows = await get_kz_historical_lows_batch(
-            [(appid, info.get("initial_kzt")) for appid, info in steam_entries]
-        )
-    except Exception:
+    with get_conn() as conn:
+        existing_rows = conn.execute(
+            "SELECT steam_appid, itad_low_kzt FROM wishlist_price_history"
+        ).fetchall()
+    existing_itad_by_appid = {
+        int(r["steam_appid"]): float(r["itad_low_kzt"])
+        for r in existing_rows
+        if r["itad_low_kzt"] is not None
+    }
+
+    missing_itad_items = [
+        (appid, info.get("initial_kzt"))
+        for appid, info in steam_entries
+        if appid not in existing_itad_by_appid
+    ]
+    if missing_itad_items:
+        try:
+            itad_lows = await get_kz_historical_lows_batch(missing_itad_items)
+        except Exception:
+            itad_lows = {}
+    else:
         itad_lows = {}
 
     for appid, steam_info in steam_entries:
         try:
             checked += 1
+            existing_low_kzt = existing_itad_by_appid.get(appid)
             itad_low = itad_lows.get(appid) or {}
 
             try:
@@ -76,7 +93,8 @@ async def check_wishlist_records() -> dict[str, Any]:
 
             cur_kzt = float(steam_info["final_kzt"])
             cur_rub = convert_kzt_to_rub(cur_kzt, eff_rate)
-            low_kzt = float(itad_low["low_kzt"]) if itad_low.get("low_kzt") is not None else None
+            fetched_low_kzt = float(itad_low["low_kzt"]) if itad_low.get("low_kzt") is not None else None
+            low_kzt = existing_low_kzt if existing_low_kzt is not None else fetched_low_kzt
 
             best_plati = markets.get("best_plati_rub")
             best_ggsel = markets.get("best_ggsel_rub")
@@ -93,40 +111,55 @@ async def check_wishlist_records() -> dict[str, Any]:
                 prev_itad_kzt = float(prev["itad_low_kzt"]) if prev and prev["itad_low_kzt"] is not None else None
                 prev_plati = prev["best_plati_rub"] if prev else None
                 prev_ggsel = prev["best_ggsel_rub"] if prev else None
-                last_notified_rub = prev["last_notified_price_rub"] if prev else None
+                prev_local_min_rub = (
+                    int(round(float(prev["last_notified_price_rub"])))
+                    if prev and prev["last_notified_price_rub"] is not None
+                    else None
+                )
 
                 effective_low_kzt = low_kzt if low_kzt is not None else prev_itad_kzt
                 low_rub = convert_kzt_to_rub(effective_low_kzt, eff_rate) if effective_low_kzt is not None else None
 
+                # Определяем лучшую текущую цену среди Steam и маркетплейсов
+                current_candidates: list[tuple[int, str, str]] = [
+                    (cur_rub, "Steam", f"https://store.steampowered.com/app/{appid}/"),
+                ]
+                if best_plati is not None:
+                    current_candidates.append((int(best_plati), "Plati.Market", str(markets.get("best_plati_url") or "")))
+                if best_ggsel is not None:
+                    current_candidates.append((int(best_ggsel), "GGSEL", str(markets.get("best_ggsel_url") or "")))
+
+                best_candidate_rub, best_candidate_source, best_candidate_url = min(
+                    current_candidates, key=lambda x: x[0]
+                )
+
                 reasons: list[str] = []
-
-                # 1. Проверка исторического минимума Steam (KZ)
-                if (
-                    effective_low_kzt is not None
-                    and steam_info["discount_percent"] > 0
-                    and cur_kzt <= effective_low_kzt * 1.02
-                ):
-                    if last_notified_rub is None or cur_rub < last_notified_rub:
-                        reasons.append(f"Steam повторил/пробил минимум ({int(cur_kzt)} ₸ / ~{cur_rub} ₽)")
-
-                # 2. Проверка нового минимума на Plati.Market / GGSEL или цены ниже дна Steam
-                if best_market_rub is not None:
-                    beat_steam_low = low_rub is not None and best_market_rub < low_rub
-                    beat_own_plati = best_plati is not None and prev_plati is not None and best_plati < prev_plati
-                    beat_own_ggsel = best_ggsel is not None and prev_ggsel is not None and best_ggsel < prev_ggsel
-                    if (beat_steam_low or beat_own_plati or beat_own_ggsel) and (
-                        last_notified_rub is None or best_market_rub < last_notified_rub
-                    ):
-                        label = f"на {best_offer['market']}" if best_offer else "на площадках"
-                        reasons.append(f"выгодная цена {label}: {best_market_rub} ₽")
+                if prev_local_min_rub is not None:
+                    # Локальный минимум уже зафиксирован: уведомляем только при цене строго ниже него
+                    if best_candidate_rub < prev_local_min_rub:
+                        reasons.append(
+                            f"новая минимальная цена на {best_candidate_source}: {best_candidate_rub} ₽ "
+                            f"(ниже локального минимума {prev_local_min_rub} ₽)"
+                        )
+                elif low_rub is not None:
+                    # Первый порог — исторический минимум SteamDB (меньше либо равно)
+                    steam_matched_kzt = (
+                        effective_low_kzt is not None
+                        and steam_info["discount_percent"] > 0
+                        and cur_kzt <= effective_low_kzt * 1.02
+                    )
+                    if best_candidate_rub <= low_rub or steam_matched_kzt:
+                        reasons.append(
+                            f"выгодная цена на {best_candidate_source}: {best_candidate_rub} ₽ "
+                            f"(минимум SteamDB: {low_rub} ₽)"
+                        )
 
                 new_best_steam_kzt = min([x for x in (prev_steam_kzt, cur_kzt) if x is not None])
                 new_best_steam_rub = convert_kzt_to_rub(new_best_steam_kzt, eff_rate)
                 new_best_plati = min([x for x in (prev_plati, best_plati) if x is not None], default=None)
                 new_best_ggsel = min([x for x in (prev_ggsel, best_ggsel) if x is not None], default=None)
 
-                best_candidate_rub = min([x for x in (cur_rub, best_market_rub) if x is not None])
-                notified_rub = best_candidate_rub if reasons else last_notified_rub
+                notified_rub = best_candidate_rub if reasons else prev_local_min_rub
                 notified_at = utc_now_iso() if reasons else (prev["last_notified_at"] if prev else None)
 
                 cover_url = str(steam_info.get("header_image") or "")
@@ -205,7 +238,11 @@ async def check_wishlist_records() -> dict[str, Any]:
                             "steam_kzt": int(cur_kzt),
                             "steam_rub": cur_rub,
                             "low_rub": low_rub,
+                            "prev_local_min_rub": prev_local_min_rub,
                             "best_offer": best_offer,
+                            "best_candidate_rub": best_candidate_rub,
+                            "best_candidate_source": best_candidate_source,
+                            "best_candidate_url": best_candidate_url,
                             "cover_url": cover_url,
                             "reasons": reasons,
                         }
@@ -264,6 +301,11 @@ def get_wishlist_items(eff_rate: float, only_deals: bool = False) -> list[dict[s
         d["current_ggsel_rub"] = cur_ggsel_rub
         d["current_plati_url"] = plati_url
         d["current_ggsel_url"] = ggsel_url
+        d["local_min_rub"] = (
+            int(round(float(d["last_notified_price_rub"])))
+            if d.get("last_notified_price_rub") is not None
+            else None
+        )
         d["has_current_prices"] = any(x is not None for x in (cur_steam_rub, cur_plati_rub, cur_ggsel_rub))
 
         # Текущий минимум среди всех доступных площадок
