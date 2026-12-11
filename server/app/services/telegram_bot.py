@@ -3,6 +3,8 @@ import html
 import re
 from typing import Any
 
+import httpx
+
 from ..config import settings
 from ..db import get_bot_settings, get_conn, set_bot_setting
 from .cbr import convert_kzt_to_rub, get_kzt_to_rub_rate
@@ -16,6 +18,47 @@ from .wishlist import check_wishlist_records, get_wishlist_items
 
 APPID_URL_RE = re.compile(r"store\.steampowered\.com/app/(\d+)")
 WEEKLY_INTERVAL_SECONDS = 7 * 24 * 60 * 60
+DEALS_PAGE_SIZE = 10
+
+
+def _telegram_retry_delay(resp: httpx.Response | None, attempt: int) -> float:
+    if resp is not None and resp.status_code == 429:
+        try:
+            retry_after = (resp.json().get("parameters") or {}).get("retry_after")
+            if retry_after is not None:
+                return max(1.0, min(60.0, float(retry_after) + 0.5))
+        except Exception:
+            pass
+        raw = resp.headers.get("Retry-After", "").strip()
+        if raw.isdigit():
+            return max(1.0, min(60.0, float(raw) + 0.5))
+        return min(30.0, 5.0 * attempt)
+    return min(15.0, 2.0 * attempt)
+
+
+async def _post_telegram_with_retry(
+    client: httpx.AsyncClient,
+    url: str,
+    payload: dict[str, Any],
+    *,
+    max_attempts: int = 4,
+) -> httpx.Response:
+    """Send a Telegram Bot API POST request with retry on rate limits and transient errors."""
+    last_exc: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            resp = await client.post(url, json=payload)
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt < max_attempts:
+                await asyncio.sleep(_telegram_retry_delay(resp, attempt))
+                continue
+            return resp
+        except httpx.HTTPError as exc:
+            last_exc = exc
+            if attempt >= max_attempts:
+                raise
+            await asyncio.sleep(_telegram_retry_delay(None, attempt))
+    assert last_exc is not None
+    raise last_exc
 
 
 async def send_telegram_message(
@@ -27,7 +70,7 @@ async def send_telegram_message(
     if not settings.telegram_bot_token or not chat_id:
         return
     base = f"https://api.telegram.org/bot{settings.telegram_bot_token}"
-    async with make_client(use_proxy=True, timeout=15.0) as client:
+    async with make_client(use_proxy=True, timeout=20.0) as client:
         if photo_url and len(text) <= 1024:
             payload: dict[str, Any] = {
                 "chat_id": chat_id,
@@ -37,7 +80,7 @@ async def send_telegram_message(
             }
             if reply_markup:
                 payload["reply_markup"] = reply_markup
-            resp = await client.post(f"{base}/sendPhoto", json=payload)
+            resp = await _post_telegram_with_retry(client, f"{base}/sendPhoto", payload)
             if resp.status_code == 200:
                 return
         msg_payload: dict[str, Any] = {
@@ -48,7 +91,7 @@ async def send_telegram_message(
         }
         if reply_markup:
             msg_payload["reply_markup"] = reply_markup
-        resp = await client.post(f"{base}/sendMessage", json=msg_payload)
+        resp = await _post_telegram_with_retry(client, f"{base}/sendMessage", msg_payload)
         resp.raise_for_status()
 
 
@@ -192,12 +235,76 @@ def _format_deal_card(
     return caption, resolved_cover or None
 
 
-async def _send_cards(chat_id: str, cards: list[tuple[str, str | None]]) -> None:
+async def _send_cards(
+    chat_id: str,
+    cards: list[tuple[str, str | None]],
+    *,
+    last_reply_markup: dict[str, Any] | None = None,
+) -> None:
     """Send card messages sequentially with a small delay to avoid Telegram rate limits."""
+    total = len(cards)
     for idx, (card_text, photo_url) in enumerate(cards):
-        await send_telegram_message(chat_id, card_text, photo_url=photo_url)
-        if idx + 1 < len(cards):
-            await asyncio.sleep(0.35)
+        markup = last_reply_markup if (last_reply_markup and idx == total - 1) else None
+        await send_telegram_message(chat_id, card_text, photo_url=photo_url, reply_markup=markup)
+        if idx + 1 < total:
+            await asyncio.sleep(0.5)
+
+
+async def build_wishlist_deals_page(
+    offset: int = 0,
+    limit: int = DEALS_PAGE_SIZE,
+) -> tuple[list[tuple[str, str | None]], dict[str, Any] | None]:
+    """Return a paginated slice of /deals cards and an optional 'Show more' inline keyboard."""
+    rate_info = await get_kzt_to_rub_rate()
+    deals = get_wishlist_items(rate_info["effective_rate"], only_deals=True)
+    total = len(deals)
+    if total == 0:
+        return [
+            (
+                "Сейчас в базе вишлиста нет игр с ценой на уровне минимума SteamDB или ниже.\n"
+                "Если проверка ещё не запускалась или данные устарели, выполните /wishlist.",
+                None,
+            )
+        ], None
+
+    safe_offset = max(0, offset)
+    if safe_offset >= total:
+        return [("Больше игр в этом списке нет.", None)], None
+
+    chunk = deals[safe_offset : safe_offset + limit]
+    end = safe_offset + len(chunk)
+    header = (
+        f"🔥 <b>Вишлист: минимум SteamDB и ниже ({safe_offset + 1}–{end} из {total})</b>"
+        if total > limit or safe_offset > 0
+        else f"🔥 <b>Вишлист: минимум SteamDB и ниже ({total})</b>"
+    )
+    cards: list[tuple[str, str | None]] = [(header, None)]
+
+    for d in chunk:
+        cards.append(
+            _format_deal_card(
+                appid=int(d.get("steam_appid") or 0),
+                name=str(d.get("game_name") or ""),
+                low_rub=d.get("steamdb_low_rub"),
+                deal_price_rub=d.get("deal_price_rub"),
+                deal_source=str(d.get("deal_source") or "—"),
+                deal_url=str(d.get("deal_url") or ""),
+                cover_url=str(d.get("cover_url") or ""),
+                local_min_rub=d.get("local_min_rub"),
+                is_alert=False,
+            )
+        )
+
+    reply_markup: dict[str, Any] | None = None
+    if end < total:
+        remaining = total - end
+        next_count = min(limit, remaining)
+        reply_markup = {
+            "inline_keyboard": [
+                [{"text": f"Показать ещё {next_count} (осталось {remaining})", "callback_data": f"deals:{end}"}]
+            ]
+        }
+    return cards, reply_markup
 
 
 async def build_wishlist_deals_cards() -> list[tuple[str, str | None]]:
@@ -339,7 +446,8 @@ async def _handle_message(chat_id: str, text: str) -> None:
         return
 
     if cmd == "/deals" or cmd.startswith("/deals@"):
-        await _send_cards(chat_id, await build_wishlist_deals_cards())
+        cards, markup = await build_wishlist_deals_page(offset=0, limit=DEALS_PAGE_SIZE)
+        await _send_cards(chat_id, cards, last_reply_markup=markup)
         return
 
     if cmd == "/wishlist":
@@ -440,13 +548,22 @@ async def telegram_polling_loop() -> None:
                             set_bot_setting("check_interval_days", nxt)
                         msg_text, markup = _build_settings_markup()
                         await send_telegram_message(cb_chat, msg_text, reply_markup=markup)
+                    elif cb_data.startswith("deals:"):
+                        try:
+                            page_offset = int(cb_data.split(":", 1)[1])
+                            cards, markup = await build_wishlist_deals_page(offset=page_offset, limit=DEALS_PAGE_SIZE)
+                            await _send_cards(cb_chat, cards, last_reply_markup=markup)
+                        except Exception as exc:
+                            err_text = str(exc).strip() or type(exc).__name__
+                            await send_telegram_message(cb_chat, f"Ошибка обработки: {err_text}")
                     elif cb_data.startswith("app:"):
                         try:
                             appid = int(cb_data.split(":", 1)[1])
                             reply, photo = await build_game_summary(appid)
                             await send_telegram_message(cb_chat, reply, photo_url=photo)
                         except Exception as exc:
-                            await send_telegram_message(cb_chat, f"Ошибка обработки: {exc}")
+                            err_text = str(exc).strip() or type(exc).__name__
+                            await send_telegram_message(cb_chat, f"Ошибка обработки: {err_text}")
                     continue
 
                 msg = upd.get("message") or {}
@@ -459,7 +576,8 @@ async def telegram_polling_loop() -> None:
                 try:
                     await _handle_message(chat_id, text)
                 except Exception as exc:
-                    await send_telegram_message(chat_id, f"Ошибка обработки запроса: {exc}")
+                    err_text = str(exc).strip() or type(exc).__name__
+                    await send_telegram_message(chat_id, f"Ошибка обработки запроса: {err_text}")
         except asyncio.CancelledError:
             raise
         except Exception:
