@@ -123,13 +123,19 @@ def init_db() -> None:
         )
 
         now = utc_now_iso()
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO app_settings (key, value, updated_at)
-            VALUES ('kzt_markup_percent', ?, ?)
-            """,
-            (str(settings.default_kzt_markup_percent), now),
-        )
+        for k, v in (
+            ("kzt_markup_percent", str(settings.default_kzt_markup_percent)),
+            ("notify_voiceovers", "1"),
+            ("notify_wishlist", "1"),
+            ("check_interval_days", "7"),
+        ):
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO app_settings (key, value, updated_at)
+                VALUES (?, ?, ?)
+                """,
+                (k, v, now),
+            )
 
         for name in REMOVE_STUDIOS:
             conn.execute("DELETE FROM studios WHERE name = ?", (name,))
@@ -204,3 +210,30 @@ def set_markup_percent(value: float) -> float:
             (str(clamped), utc_now_iso()),
         )
     return clamped
+
+
+def get_bot_settings() -> dict[str, str]:
+    defaults = {
+        "notify_voiceovers": "1",
+        "notify_wishlist": "1",
+        "check_interval_days": "7",
+    }
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT key, value FROM app_settings WHERE key IN ('notify_voiceovers', 'notify_wishlist', 'check_interval_days')"
+        ).fetchall()
+    for r in rows:
+        defaults[r["key"]] = r["value"]
+    return defaults
+
+
+def set_bot_setting(key: str, value: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            """,
+            (key, value, utc_now_iso()),
+        )

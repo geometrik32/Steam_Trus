@@ -4,7 +4,7 @@ import re
 from typing import Any
 
 from ..config import settings
-from ..db import get_conn
+from ..db import get_bot_settings, get_conn, set_bot_setting
 from .cbr import convert_kzt_to_rub, get_kzt_to_rub_rate
 from .http_client import make_client
 from .itad import get_kz_historical_low
@@ -160,17 +160,44 @@ async def notify_wishlist_alerts(alerts: list[dict[str, Any]]) -> None:
     await send_telegram_message(settings.telegram_chat_id, "\n".join(lines))
 
 
+def _build_settings_markup() -> tuple[str, dict[str, Any]]:
+    st = get_bot_settings()
+    vo_on = st["notify_voiceovers"] == "1"
+    wl_on = st["notify_wishlist"] == "1"
+    days = st["check_interval_days"]
+    text = (
+        "⚙️ <b>Настройки уведомлений</b>\n\n"
+        f"• Новые озвучки: <b>{'Вкл' if vo_on else 'Выкл'}</b>\n"
+        f"• Скидки и минимумы вишлиста: <b>{'Вкл' if wl_on else 'Выкл'}</b>\n"
+        f"• Частота автопроверки: <b>раз в {days} дн.</b>"
+    )
+    markup = {
+        "inline_keyboard": [
+            [{"text": f"🎙 Новые озвучки: {'ВКЛ' if vo_on else 'ВЫКЛ'}", "callback_data": "set:toggle_vo"}],
+            [{"text": f"💎 Скидки вишлиста: {'ВКЛ' if wl_on else 'ВЫКЛ'}", "callback_data": "set:toggle_wl"}],
+            [{"text": f"⏱ Частота: раз в {days} дн. (сменить)", "callback_data": "set:cycle_days"}],
+        ]
+    }
+    return text, markup
+
+
 async def _handle_message(chat_id: str, text: str) -> None:
     cmd = text.strip()
     if cmd in ("/start", "/help"):
         await send_telegram_message(
             chat_id,
-            "Привет! Отправь мне название игры или ссылку на Steam — я покажу наличие живой русской озвучки, "
-            "цену в тенге и рублях (+наценка), исторический минимум и лучшие ключи с Plati.Market и GGSEL.\n\n"
+            "Привет! Отправь мне название игры или ссылку на Steam — я покажу наличие русской озвучки, "
+            "цену в рублях (и тенге), минимум SteamDB и лучшие ключи.\n\n"
             "Команды:\n"
-            "/news — проверить свежие новости студий сейчас\n"
-            "/wishlist — проверить рекорды цен по списку желаемого сейчас",
+            "/settings — настроить уведомления\n"
+            "/news — проверить новости студий сейчас\n"
+            "/wishlist — проверить цены списка желаемого сейчас",
         )
+        return
+
+    if cmd == "/settings":
+        msg_text, markup = _build_settings_markup()
+        await send_telegram_message(chat_id, msg_text, reply_markup=markup)
         return
 
     if cmd == "/news":
@@ -252,7 +279,18 @@ async def telegram_polling_loop() -> None:
                     await answer_callback_query(str(cb.get("id") or ""))
                     if not cb_chat or (settings.telegram_chat_id and cb_chat != str(settings.telegram_chat_id)):
                         continue
-                    if cb_data.startswith("app:"):
+                    if cb_data.startswith("set:"):
+                        st = get_bot_settings()
+                        if cb_data == "set:toggle_vo":
+                            set_bot_setting("notify_voiceovers", "0" if st["notify_voiceovers"] == "1" else "1")
+                        elif cb_data == "set:toggle_wl":
+                            set_bot_setting("notify_wishlist", "0" if st["notify_wishlist"] == "1" else "1")
+                        elif cb_data == "set:cycle_days":
+                            nxt = {"7": "3", "3": "1", "1": "7"}.get(st["check_interval_days"], "7")
+                            set_bot_setting("check_interval_days", nxt)
+                        msg_text, markup = _build_settings_markup()
+                        await send_telegram_message(cb_chat, msg_text, reply_markup=markup)
+                    elif cb_data.startswith("app:"):
                         try:
                             appid = int(cb_data.split(":", 1)[1])
                             reply, photo = await build_game_summary(appid)
@@ -279,9 +317,10 @@ async def telegram_polling_loop() -> None:
 
 
 async def weekly_scheduler_loop() -> None:
-    # Не нагружаем сервер при старте — первая плановая проверка через 6 часов, далее раз в неделю
+    # Не нагружаем сервер при старте — первая плановая проверка через 6 часов
     await asyncio.sleep(6 * 60 * 60)
     while True:
+        st = get_bot_settings()
         all_events: list[dict[str, Any]] = []
         try:
             gl_res = await sync_gameloc_unofficial(max_pages=2, stop_on_existing=True)
@@ -300,7 +339,7 @@ async def weekly_scheduler_loop() -> None:
         except Exception:
             pass
 
-        if all_events:
+        if all_events and st.get("notify_voiceovers") == "1":
             try:
                 await notify_voiceover_events(all_events[:15])
             except Exception:
@@ -308,9 +347,13 @@ async def weekly_scheduler_loop() -> None:
 
         try:
             wl_res = await check_wishlist_records()
-            if wl_res.get("alerts"):
+            if wl_res.get("alerts") and st.get("notify_wishlist") == "1":
                 await notify_wishlist_alerts(wl_res["alerts"])
         except Exception:
             pass
 
-        await asyncio.sleep(WEEKLY_INTERVAL_SECONDS)
+        try:
+            days = max(1, int(st.get("check_interval_days", "7")))
+        except ValueError:
+            days = 7
+        await asyncio.sleep(days * 24 * 60 * 60)

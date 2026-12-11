@@ -30,47 +30,58 @@
     const cs = window.collectionStore;
     if (!cs || !cs.userCollections || !targetAppIds.length) return;
 
-    const existing = cs.userCollections.find(
+    let col = cs.userCollections.find(
       (c) => c && c.strName && c.strName.toLowerCase() === collectionName.toLowerCase()
     );
 
-    if (!existing) {
-      if (typeof cs.NewUnsavedCollection === 'function') {
-        try {
-          const col = cs.NewUnsavedCollection(collectionName, undefined, targetAppIds);
-          if (col && typeof col.Save === 'function') {
-            await col.Save();
-          }
-        } catch (_) {}
-      }
-      return;
-    }
-
     try {
-      const currentSet = new Set(existing.apps ? existing.apps.keys() : []);
+      if (!col && typeof cs.NewUnsavedCollection === 'function') {
+        col = cs.NewUnsavedCollection(collectionName, undefined, []);
+      }
+      if (!col) return;
+
+      const currentSet = new Set();
+      if (col.apps && typeof col.apps.keys === 'function') {
+        for (const k of col.apps.keys()) currentSet.add(Number(k));
+      } else if (Array.isArray(col.m_rgApps)) {
+        for (const k of col.m_rgApps) currentSet.add(Number(k));
+      }
+
       const toAdd = targetAppIds.filter((id) => !currentSet.has(id));
       if (!toAdd.length) return;
 
-      if (typeof existing.AsDragDropCollection === 'function') {
-        const ddc = existing.AsDragDropCollection();
+      if (typeof col.AsDragDropCollection === 'function') {
+        const ddc = col.AsDragDropCollection();
         if (ddc && typeof ddc.AddApps === 'function') {
           ddc.AddApps(toAdd);
-          if (typeof existing.Save === 'function') await existing.Save();
         }
+      } else if (typeof cs.AddAppsToCollection === 'function') {
+        cs.AddAppsToCollection(col.id, toAdd);
       }
-    } catch (_) {}
+
+      if (typeof col.Save === 'function') {
+        await col.Save();
+      }
+    } catch (e) {
+      console.warn('[SteamHub] Collection sync error:', collectionName, e);
+    }
   }
 
   async function syncCollections() {
     const cs = window.collectionStore;
-    if (!cs || !cs.allAppsCollection || !cs.allAppsCollection.allApps) return;
+    if (!cs || !cs.allAppsCollection) return;
+    const allApps = cs.allAppsCollection.allApps || cs.allAppsCollection.apps;
+    if (!allApps) return;
+
     const map = await loadVoiceoversMap();
     if (!map.size) return;
 
     const ownedIds = new Set();
     try {
-      for (const app of cs.allAppsCollection.allApps) {
-        if (app && app.appid) ownedIds.add(Number(app.appid));
+      const iter = typeof allApps.values === 'function' ? allApps.values() : allApps;
+      for (const app of iter) {
+        const id = Number(app && (app.appid || app.m_appId || app));
+        if (id > 0) ownedIds.add(id);
       }
     } catch (_) {}
     if (!ownedIds.size) return;
@@ -102,7 +113,7 @@
         display: inline-flex;
         align-items: center;
         gap: 5px;
-        height: 32px;
+        height: 30px;
         padding: 0 11px;
         margin-right: 8px;
         border-radius: 3px;
@@ -113,7 +124,7 @@
         border: 1px solid rgba(255,255,255,0.16);
         transition: filter 0.15s;
         white-space: nowrap;
-        text-decoration: none;
+        flex-shrink: 0;
       }
       .sh-lib-pill:hover { filter: brightness(1.15); }
       .sh-lib-pill.released {
@@ -150,13 +161,36 @@
     window.open(url, '_blank');
   }
 
-  function updateLibraryHeaderBadge() {
-    if (!window.g_PopupManager || typeof window.g_PopupManager.GetPopups !== 'function') return;
-    const popups = window.g_PopupManager.GetPopups();
-    for (const popup of popups) {
-      const doc = popup && popup.window && popup.window.document;
-      if (!doc || !doc.body) continue;
+  function findHeaderRightAnchor(doc) {
+    // 1. Ищем панель с кнопкой «Играть» / PlaySection
+    const playBar = doc.querySelector('[class*="appdetailsplaysection_"], [class*="AppDetailsPlaySection"]');
+    const scope = playBar || doc.body;
+    const winW = doc.defaultView ? doc.defaultView.innerWidth : 1200;
 
+    // 2. Ищем кнопки в правой части шапки (⚙, 🎮, ℹ, ♥) по координатам и SVG
+    const candidates = Array.from(scope.querySelectorAll('button, [role="button"]')).filter((el) => {
+      if (el.id === 'sh-lib-voice-pill') return false;
+      const r = el.getBoundingClientRect();
+      return r.width >= 20 && r.width <= 60 && r.height >= 20 && r.height <= 60 && r.left > winW * 0.6 && r.top > 120 && r.top < 600;
+    });
+
+    if (!candidates.length) return null;
+    candidates.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+    return candidates[0];
+  }
+
+  function updateLibraryHeaderBadge() {
+    const docs = [];
+    if (window.g_PopupManager && typeof window.g_PopupManager.GetPopups === 'function') {
+      for (const p of window.g_PopupManager.GetPopups()) {
+        if (p && p.window && p.window.document && p.window.document.body) {
+          docs.push(p.window.document);
+        }
+      }
+    }
+    if (!docs.length && document && document.body) docs.push(document);
+
+    for (const doc of docs) {
       const appid = detectAppIdInLibDoc(doc);
       const existing = doc.getElementById('sh-lib-voice-pill');
 
@@ -174,15 +208,8 @@
       if (existing && existing.dataset.appid === String(appid)) continue;
       if (existing) existing.remove();
 
-      // Ищем правую группу кнопок в шапке игры (⚙, ℹ, ♥)
-      const rightControls =
-        doc.querySelector('[class*="appdetailsprimarylinkssection_"] [class*="RightControls"]') ||
-        doc.querySelector('[class*="AppDetailsHeader"] [class*="RightControls"]') ||
-        doc.querySelector('[class*="GameInfoRow"] [class*="RightControls"]') ||
-        doc.querySelector('[class*="appactionbar_"] [class*="Right"]') ||
-        doc.querySelector('button[aria-label*="Управление"], button[aria-label*="Manage"]')?.parentElement;
-
-      if (!rightControls) continue;
+      const anchor = findHeaderRightAnchor(doc);
+      if (!anchor || !anchor.parentElement) continue;
 
       injectLibStyles(doc);
       const released = entries.filter((e) => e.status === 'released');
@@ -204,7 +231,7 @@
         if (primary.download_url) openExternalUrl(primary.download_url);
       });
 
-      rightControls.insertBefore(pill, rightControls.firstChild);
+      anchor.parentElement.insertBefore(pill, anchor);
     }
   }
 
