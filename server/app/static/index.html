@@ -141,6 +141,58 @@
       border-radius: 8px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
     }
     a.link-btn.primary { background: var(--green); color: #061812; border-color: var(--green); }
+    .studio-actions {
+      display: grid;
+      grid-template-columns: 168px 84px 32px;
+      gap: 8px;
+      align-items: center;
+    }
+    .studio-slot {
+      min-width: 0;
+      height: 32px;
+    }
+    a.studio-link-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    a.studio-link-btn span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    a.studio-link-btn:hover {
+      border-color: var(--accent);
+    }
+    .studio-edit-btn {
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 8px;
+      background: var(--surface-2);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      transition: color 0.15s ease, border-color 0.15s ease;
+    }
+    .studio-edit-btn:hover {
+      color: var(--text);
+      border-color: var(--accent);
+    }
     .empty {
       background: var(--surface); border: 1px dashed var(--border); border-radius: 12px;
       padding: 28px; text-align: center; color: var(--muted);
@@ -264,10 +316,11 @@
       listEl.innerHTML = studios.map(s => {
         const tgClean = (s.telegram_channel || '').replace(/^@/, '');
         const tgLink = tgClean
-          ? `<a class="link-btn" href="https://t.me/${tgClean}" target="_blank">Telegram: @${tgClean}</a>`
+          ? `<a class="studio-link-btn" href="https://t.me/${tgClean}" target="_blank" title="Telegram: @${tgClean}"><span>Telegram: @${tgClean}</span></a>`
           : '';
+        const siteLabel = s.website_url && s.website_url.includes('vk.com') ? 'VK' : 'Сайт';
         const siteLink = s.website_url
-          ? `<a class="link-btn" href="${s.website_url}" target="_blank">${s.website_url.includes('vk.com') ? 'VK' : 'Сайт'}</a>`
+          ? `<a class="studio-link-btn" href="${s.website_url}" target="_blank" title="${siteLabel}"><span>${siteLabel}</span></a>`
           : '';
         return `
         <div class="offer-row" style="gap:12px;">
@@ -275,10 +328,15 @@
             <div style="font-weight:700;">${s.name}</div>
             <div class="meta">${tgClean ? 'Отслеживается Telegram' : (s.website_url ? 'Есть сайт / VK' : 'Источники не заданы')}</div>
           </div>
-          <div id="view-${s.id}" style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
-            ${tgLink}
-            ${siteLink}
-            <button class="btn secondary" onclick="toggleStudioEdit(${s.id}, true)" title="Редактировать" style="padding:6px 10px; font-size:13px;">✏️</button>
+          <div id="view-${s.id}" class="studio-actions">
+            <div class="studio-slot">${tgLink}</div>
+            <div class="studio-slot">${siteLink}</div>
+            <button class="studio-edit-btn" onclick="toggleStudioEdit(${s.id}, true)" title="Редактировать" aria-label="Редактировать">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 20h9"/>
+                <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/>
+              </svg>
+            </button>
           </div>
           <div id="edit-${s.id}" style="display:none; flex-wrap:wrap; gap:8px; flex:1; justify-content:flex-end; align-items:center;">
             <input type="text" id="tg-${s.id}" value="${tgClean}" placeholder="Telegram (напр. gamesvoiceru)" style="width:185px; padding:6px 9px; font-size:13px;" />
@@ -292,7 +350,7 @@
     }
 
     function toggleStudioEdit(id, editing) {
-      $('view-' + id).style.display = editing ? 'none' : 'flex';
+      $('view-' + id).style.display = editing ? 'none' : '';
       $('edit-' + id).style.display = editing ? 'flex' : 'none';
     }
 
