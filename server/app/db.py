@@ -112,6 +112,8 @@ def init_db() -> None:
                 current_steam_discount INTEGER NOT NULL DEFAULT 0,
                 current_plati_rub REAL,
                 current_ggsel_rub REAL,
+                current_plati_url TEXT NOT NULL DEFAULT '',
+                current_ggsel_url TEXT NOT NULL DEFAULT '',
                 current_best_offer_url TEXT NOT NULL DEFAULT '',
                 current_best_offer_market TEXT NOT NULL DEFAULT '',
                 last_notified_price_rub REAL,
@@ -186,6 +188,8 @@ def init_db() -> None:
             ("current_steam_discount", "INTEGER NOT NULL DEFAULT 0"),
             ("current_plati_rub", "REAL"),
             ("current_ggsel_rub", "REAL"),
+            ("current_plati_url", "TEXT NOT NULL DEFAULT ''"),
+            ("current_ggsel_url", "TEXT NOT NULL DEFAULT ''"),
             ("current_best_offer_url", "TEXT NOT NULL DEFAULT ''"),
             ("current_best_offer_market", "TEXT NOT NULL DEFAULT ''"),
         ):

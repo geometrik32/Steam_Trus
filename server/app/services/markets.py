@@ -292,6 +292,8 @@ async def search_all_markets(game_name: str, per_market_limit: int = 5) -> dict[
         "offers": combined,
         "best_plati_rub": plati_offers[0]["price_rub"] if plati_offers else None,
         "best_ggsel_rub": ggsel_offers[0]["price_rub"] if ggsel_offers else None,
+        "best_plati_url": plati_offers[0]["url"] if plati_offers else "",
+        "best_ggsel_url": ggsel_offers[0]["url"] if ggsel_offers else "",
         "best_overall_rub": combined[0]["price_rub"] if combined else None,
         "errors": errors,
     }

@@ -238,6 +238,11 @@
       font-size: 12px; color: var(--muted); background: var(--surface-2);
       border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px;
     }
+    a.wl-chip {
+      text-decoration: none;
+      transition: border-color 0.15s ease, color 0.15s ease;
+    }
+    a.wl-chip:hover { border-color: var(--accent); color: var(--text); }
     .wl-side {
       display: flex; align-items: center; gap: 14px;
       padding: 12px 16px 12px 0; flex-shrink: 0;
@@ -684,25 +689,33 @@
           ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${x.steam_appid}/header.jpg`
           : '');
         const imgSrc = escapeHtml(rawCover);
+        const makeChip = (label, url) => url
+          ? `<a class="wl-chip" href="${escapeHtml(url)}" target="_blank" rel="noopener">${label}</a>`
+          : `<span class="wl-chip">${label}</span>`;
+        const steamUrl = x.steam_appid > 0 ? `https://store.steampowered.com/app/${x.steam_appid}/` : '';
+        const steamdbUrl = x.steam_appid > 0 ? `https://steamdb.info/app/${x.steam_appid}/` : '';
+        const platiUrl = x.current_plati_url || `https://plati.market/search/${encodeURIComponent(x.game_name)}`;
+        const ggselUrl = x.current_ggsel_url || `https://ggsel.net/search/${encodeURIComponent(x.game_name)}`;
+
         const chips = [];
         if (x.current_steam_rub != null) {
           const disc = x.current_steam_discount > 0 ? ` (-${x.current_steam_discount}%)` : '';
-          chips.push(`<span class="wl-chip">Steam сейчас: ${Math.round(x.current_steam_rub).toLocaleString('ru-RU')} ₽${disc}</span>`);
+          chips.push(makeChip(`Steam сейчас: ${Math.round(x.current_steam_rub).toLocaleString('ru-RU')} ₽${disc}`, steamUrl));
         } else if (x.best_steam_rub != null) {
-          chips.push(`<span class="wl-chip">Steam (ист.): ${Math.round(x.best_steam_rub).toLocaleString('ru-RU')} ₽</span>`);
+          chips.push(makeChip(`Steam (ист.): ${Math.round(x.best_steam_rub).toLocaleString('ru-RU')} ₽`, steamUrl));
         }
         if (x.steamdb_low_rub != null) {
-          chips.push(`<span class="wl-chip">SteamDB мин.: ${x.steamdb_low_rub.toLocaleString('ru-RU')} ₽</span>`);
+          chips.push(makeChip(`SteamDB мин.: ${x.steamdb_low_rub.toLocaleString('ru-RU')} ₽`, steamdbUrl));
         }
         if (x.current_plati_rub != null) {
-          chips.push(`<span class="wl-chip">Plati сейчас: ${Math.round(x.current_plati_rub).toLocaleString('ru-RU')} ₽</span>`);
+          chips.push(makeChip(`Plati сейчас: ${Math.round(x.current_plati_rub).toLocaleString('ru-RU')} ₽`, platiUrl));
         } else if (x.best_plati_rub != null) {
-          chips.push(`<span class="wl-chip">Plati (ист.): ${Math.round(x.best_plati_rub).toLocaleString('ru-RU')} ₽</span>`);
+          chips.push(makeChip(`Plati (ист.): ${Math.round(x.best_plati_rub).toLocaleString('ru-RU')} ₽`, platiUrl));
         }
         if (x.current_ggsel_rub != null) {
-          chips.push(`<span class="wl-chip">GGSEL сейчас: ${Math.round(x.current_ggsel_rub).toLocaleString('ru-RU')} ₽</span>`);
+          chips.push(makeChip(`GGSEL сейчас: ${Math.round(x.current_ggsel_rub).toLocaleString('ru-RU')} ₽`, ggselUrl));
         } else if (x.best_ggsel_rub != null) {
-          chips.push(`<span class="wl-chip">GGSEL (ист.): ${Math.round(x.best_ggsel_rub).toLocaleString('ru-RU')} ₽</span>`);
+          chips.push(makeChip(`GGSEL (ист.): ${Math.round(x.best_ggsel_rub).toLocaleString('ru-RU')} ₽`, ggselUrl));
         }
 
         const displayPrice = x.has_current_prices ? x.current_min_rub : x.overall_min_rub;

@@ -113,6 +113,8 @@ async def check_wishlist_records() -> dict[str, Any]:
 
                 cover_url = str(steam_info.get("header_image") or "")
                 cur_discount = int(steam_info.get("discount_percent") or 0)
+                cur_plati_url = str(markets.get("best_plati_url") or "")
+                cur_ggsel_url = str(markets.get("best_ggsel_url") or "")
                 cur_offer_url = str(best_offer.get("url") or "") if best_offer else ""
                 cur_offer_market = str(best_offer.get("market") or "") if best_offer else ""
 
@@ -123,11 +125,12 @@ async def check_wishlist_records() -> dict[str, Any]:
                         best_plati_rub, best_ggsel_rub,
                         current_steam_kzt, current_steam_rub, current_steam_discount,
                         current_plati_rub, current_ggsel_rub,
+                        current_plati_url, current_ggsel_url,
                         current_best_offer_url, current_best_offer_market,
                         last_notified_price_rub, last_notified_at,
                         cover_url, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(steam_appid) DO UPDATE SET
                         game_name = excluded.game_name,
                         best_steam_kzt = excluded.best_steam_kzt,
@@ -140,6 +143,8 @@ async def check_wishlist_records() -> dict[str, Any]:
                         current_steam_discount = excluded.current_steam_discount,
                         current_plati_rub = excluded.current_plati_rub,
                         current_ggsel_rub = excluded.current_ggsel_rub,
+                        current_plati_url = excluded.current_plati_url,
+                        current_ggsel_url = excluded.current_ggsel_url,
                         current_best_offer_url = excluded.current_best_offer_url,
                         current_best_offer_market = excluded.current_best_offer_market,
                         last_notified_price_rub = excluded.last_notified_price_rub,
@@ -163,6 +168,8 @@ async def check_wishlist_records() -> dict[str, Any]:
                         cur_discount,
                         best_plati,
                         best_ggsel,
+                        cur_plati_url,
+                        cur_ggsel_url,
                         cur_offer_url,
                         cur_offer_market,
                         notified_rub,
@@ -200,6 +207,7 @@ def get_wishlist_items(eff_rate: float, only_deals: bool = False) -> list[dict[s
                    best_plati_rub, best_ggsel_rub,
                    current_steam_kzt, current_steam_rub, current_steam_discount,
                    current_plati_rub, current_ggsel_rub,
+                   current_plati_url, current_ggsel_url,
                    current_best_offer_url, current_best_offer_market,
                    last_notified_price_rub, last_notified_at,
                    cover_url, updated_at
@@ -228,11 +236,15 @@ def get_wishlist_items(eff_rate: float, only_deals: bool = False) -> list[dict[s
         cur_ggsel_rub = int(round(float(d["current_ggsel_rub"]))) if d.get("current_ggsel_rub") is not None else None
         offer_url = str(d.get("current_best_offer_url") or "")
         offer_market = str(d.get("current_best_offer_market") or "")
+        plati_url = str(d.get("current_plati_url") or "") or (offer_url if offer_market == "Plati.Market" else "")
+        ggsel_url = str(d.get("current_ggsel_url") or "") or (offer_url if offer_market == "GGSEL" else "")
 
         d["current_steam_rub"] = cur_steam_rub
         d["current_steam_discount"] = cur_discount
         d["current_plati_rub"] = cur_plati_rub
         d["current_ggsel_rub"] = cur_ggsel_rub
+        d["current_plati_url"] = plati_url
+        d["current_ggsel_url"] = ggsel_url
         d["has_current_prices"] = any(x is not None for x in (cur_steam_rub, cur_plati_rub, cur_ggsel_rub))
 
         # Текущий минимум среди всех доступных площадок
@@ -242,13 +254,9 @@ def get_wishlist_items(eff_rate: float, only_deals: bool = False) -> list[dict[s
                 (cur_steam_rub, "Steam", f"https://store.steampowered.com/app/{appid}/" if appid > 0 else "")
             )
         if cur_plati_rub is not None:
-            current_candidates.append(
-                (cur_plati_rub, "Plati.Market", offer_url if offer_market == "Plati.Market" else "")
-            )
+            current_candidates.append((cur_plati_rub, "Plati.Market", plati_url))
         if cur_ggsel_rub is not None:
-            current_candidates.append(
-                (cur_ggsel_rub, "GGSEL", offer_url if offer_market == "GGSEL" else "")
-            )
+            current_candidates.append((cur_ggsel_rub, "GGSEL", ggsel_url))
 
         if current_candidates:
             d["current_min_rub"], d["current_min_source"], d["current_min_url"] = min(
@@ -269,13 +277,9 @@ def get_wishlist_items(eff_rate: float, only_deals: bool = False) -> list[dict[s
                     )
                 )
             if cur_plati_rub is not None and cur_plati_rub <= steamdb_rub:
-                deal_candidates.append(
-                    (cur_plati_rub, "Plati.Market", offer_url if offer_market == "Plati.Market" else "")
-                )
+                deal_candidates.append((cur_plati_rub, "Plati.Market", plati_url))
             if cur_ggsel_rub is not None and cur_ggsel_rub <= steamdb_rub:
-                deal_candidates.append(
-                    (cur_ggsel_rub, "GGSEL", offer_url if offer_market == "GGSEL" else "")
-                )
+                deal_candidates.append((cur_ggsel_rub, "GGSEL", ggsel_url))
 
         if deal_candidates:
             deal_price, deal_source, deal_url = min(deal_candidates, key=lambda x: x[0])
