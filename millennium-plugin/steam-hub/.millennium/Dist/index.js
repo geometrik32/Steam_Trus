@@ -236,16 +236,20 @@
   }
 
   function startMain() {
-    loadVoiceoversMap().then(() => {
+    console.error('[SteamHub] startMain called');
+    loadVoiceoversMap().then((m) => {
+      console.error('[SteamHub] voiceovers loaded:', m.size);
       let attempts = 0;
       const waitStores = setInterval(() => {
         attempts += 1;
         if (window.collectionStore && window.collectionStore.allAppsCollection) {
           clearInterval(waitStores);
+          console.error('[SteamHub] stores ready, syncing collections');
           syncCollections();
           setInterval(syncCollections, 12 * 3600 * 1000);
         } else if (attempts > 30) {
           clearInterval(waitStores);
+          console.error('[SteamHub] stores timeout');
         }
       }, 1500);
 
@@ -253,9 +257,8 @@
     });
   }
 
+  startMain();
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { default: startMain };
-  } else {
-    startMain();
+    module.exports = { default: () => ({ title: 'Steam Hub' }) };
   }
 })();

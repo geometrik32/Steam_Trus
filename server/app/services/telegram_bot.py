@@ -259,6 +259,22 @@ async def telegram_polling_loop() -> None:
 
     offset = 0
     base = f"https://api.telegram.org/bot{settings.telegram_bot_token}"
+    try:
+        async with make_client(use_proxy=True, timeout=10.0) as client:
+            await client.post(
+                f"{base}/setMyCommands",
+                json={
+                    "commands": [
+                        {"command": "settings", "description": "Настройки уведомлений и частоты"},
+                        {"command": "news", "description": "Проверить новости студий сейчас"},
+                        {"command": "wishlist", "description": "Проверить цены списка желаемого"},
+                        {"command": "help", "description": "Справка по боту"},
+                    ]
+                },
+            )
+    except Exception:
+        pass
+
     while True:
         try:
             async with make_client(use_proxy=True, timeout=35.0) as client:
