@@ -476,9 +476,13 @@ async def trigger_seed_gameloc():
 
 
 @app.post("/api/tasks/seed-stopgame")
-async def trigger_seed_stopgame():
-    fan = await seed_from_stopgame(26346, "StopGame (фанатская)", check_missing_steam_audio=False, max_pages=15)
-    off = await seed_from_stopgame(5365, "Официальная (вне Steam)", check_missing_steam_audio=True, max_pages=65)
+async def trigger_seed_stopgame(refresh: bool = False):
+    fan = await seed_from_stopgame(
+        26346, "StopGame (фанатская)", check_missing_steam_audio=False, max_pages=15, refresh=refresh
+    )
+    off = await seed_from_stopgame(
+        5365, "Официальная (вне Steam)", check_missing_steam_audio=True, max_pages=65, refresh=refresh
+    )
     return {"fan": fan, "official_missing_in_steam": off}
 
 

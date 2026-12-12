@@ -5,26 +5,131 @@ from typing import Any
 from .http_client import make_client
 
 
+_ROMAN_TO_ARABIC = {
+    "ii": "2",
+    "iii": "3",
+    "iv": "4",
+    "v": "5",
+    "vi": "6",
+    "vii": "7",
+    "viii": "8",
+    "ix": "9",
+    "x": "10",
+    "xi": "11",
+    "xii": "12",
+}
+
+_EDITION_WORDS = {
+    "edition",
+    "complete",
+    "goty",
+    "game",
+    "of",
+    "the",
+    "year",
+    "definitive",
+    "remastered",
+    "remaster",
+    "enhanced",
+    "director",
+    "directors",
+    "cut",
+    "ultimate",
+    "gold",
+    "anniversary",
+    "hd",
+    "special",
+    "deluxe",
+    "collection",
+    "redux",
+    "classic",
+    "standard",
+    "legacy",
+}
+
+_DLC_OR_JUNK_WORDS = {
+    "soundtrack",
+    "ost",
+    "artbook",
+    "demo",
+    "outfit",
+    "pack",
+    "dlc",
+    "bundle",
+    "season",
+    "pass",
+    "skin",
+    "skins",
+    "upgrade",
+    "саундтрек",
+    "демо",
+    "комплект",
+    "набор",
+    "брони",
+    "костюм",
+    "дополнение",
+}
+
+
 def _clean_title(s: str) -> str:
-    return re.sub(r"[^a-z0-9а-яё]+", " ", s.lower()).strip()
+    s = s.lower().replace("&", " and ").replace("'", "").replace("’", "")
+    return re.sub(r"[^a-z0-9а-яё]+", " ", s).strip()
+
+
+def _title_tokens(s: str) -> list[str]:
+    return [_ROMAN_TO_ARABIC.get(tok, tok) for tok in _clean_title(s).split()]
 
 
 def pick_best_steam_match(query: str, items: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Подбирает наиболее точное совпадение игры в Steam, отсекая сиквелы, DLC и случайные названия."""
     if not items:
         return None
-    target = _clean_title(query)
+    q_tokens = _title_tokens(query)
+    if not q_tokens:
+        return None
+
+    q_set = set(q_tokens)
+    q_core = [t for t in q_tokens if t not in _EDITION_WORDS]
+    q_core_set = set(q_core) or q_set
+    q_nums = {t for t in q_tokens if t.isdigit()}
+
+    best_item: dict[str, Any] | None = None
+    best_score: tuple[int, int, int] | None = None
+
     for it in items:
-        if _clean_title(it.get("name", "")) == target:
+        name = str(it.get("name", "") or "")
+        c_tokens = _title_tokens(name)
+        if not c_tokens:
+            continue
+        c_set = set(c_tokens)
+
+        # Отсекаем DLC/демо/саундтреки/наборы, если их нет в исходном запросе
+        if (c_set & _DLC_OR_JUNK_WORDS) - q_set:
+            continue
+
+        # Числа (номера частей) должны совпадать: "Assassin's Creed" не должен матчиться с "Assassin's Creed 2"
+        c_nums = {t for t in c_tokens if t.isdigit()}
+        if q_nums != c_nums:
+            continue
+
+        if c_tokens == q_tokens:
             return it
-    target_tokens = set(target.split())
-    best = min(
-        items,
-        key=lambda it: (
-            0 if target_tokens.issubset(set(_clean_title(it.get("name", "")).split())) else 1,
-            abs(len(_clean_title(it.get("name", ""))) - len(target)),
-        ),
-    )
-    return best
+
+        c_core = [t for t in c_tokens if t not in _EDITION_WORDS]
+        c_core_set = set(c_core) or c_set
+
+        if c_core == q_core or c_core_set == q_core_set:
+            score = (0, abs(len(c_tokens) - len(q_tokens)), len(name))
+        elif q_core_set.issubset(c_core_set) and len(q_core_set) >= 2 and (len(c_core_set) - len(q_core_set)) <= 1:
+            score = (1, len(c_core_set) - len(q_core_set), len(name))
+        else:
+            continue
+
+        if best_score is None or score < best_score:
+            best_score = score
+            best_item = it
+
+    return best_item
 
 
 async def get_steam_app_kz(appid: int) -> dict[str, Any] | None:

@@ -435,14 +435,122 @@ async def sync_gameloc_unofficial(max_pages: int = 27, stop_on_existing: bool = 
     return {"added": added, "skipped": skipped, "events": new_events}
 
 
+_PG_ROMAN_MAP = {
+    "ii": "2",
+    "iii": "3",
+    "iv": "4",
+    "v": "5",
+    "vi": "6",
+    "vii": "7",
+    "viii": "8",
+    "ix": "9",
+    "x": "10",
+}
+
+
+def _to_playground_slug(text: str) -> str:
+    s = html_lib.unescape(text).lower()
+    s = s.replace("™", "").replace("®", "").replace("©", "").replace("'", "").replace("’", "")
+    s = s.replace("&", " and ")
+    return re.sub(r"[^a-z0-9]+", "_", s).strip("_")
+
+
+def _playground_slug_candidates(game_name: str, stopgame_slug: str = "") -> list[str]:
+    candidates: list[str] = []
+    for base in (stopgame_slug.strip().lower(), _to_playground_slug(game_name)):
+        if not base:
+            continue
+        candidates.append(base)
+        parts = base.split("_")
+        arabic_parts = [_PG_ROMAN_MAP.get(p, p) for p in parts]
+        arabic_slug = "_".join(arabic_parts)
+        if arabic_slug != base:
+            candidates.append(arabic_slug)
+    return list(dict.fromkeys(candidates))
+
+
+def _score_playground_file(title: str) -> int | None:
+    t = title.lower()
+    if any(bad in t for bad in ("сохранени", "трейнер", "костюм", "скин ", "набор карт")):
+        return None
+
+    is_loc = any(
+        kw in t
+        for kw in (
+            "русификатор",
+            "руссификатор",
+            "rusifikator",
+            "озвуч",
+            "дубляж",
+            "локализ",
+            "перевод",
+            "русский текст",
+            "текст+звук",
+            "текст и звук",
+            "текс/звук",
+        )
+    )
+    if not is_loc:
+        return None
+
+    score = 0
+    if any(kw in t for kw in ("русификатор", "руссификатор", "rusifikator")):
+        score += 12
+    has_eng_audio = "английская озвучка" in t or "eng audio" in t
+    has_ru_audio = any(kw in t for kw in ("звук", "озвуч", "дубляж", "полный", "полная")) and not has_eng_audio
+    if has_ru_audio:
+        score += 20
+    if any(kw in t for kw in ("steam", "стим")):
+        score += 6
+    if any(kw in t for kw in ("акелла", "1с", "1c", "бука", "новый диск", "руссобит", "софтклаб")):
+        score += 4
+    if "текст" in t and not has_ru_audio:
+        score -= 4
+    if has_eng_audio:
+        score -= 6
+    if any(kw in t for kw in ("бета", "30%", "демо")):
+        score -= 5
+    return score
+
+
+async def resolve_playground_rusifikator(
+    client,
+    game_name: str,
+    stopgame_slug: str = "",
+) -> str:
+    """Ищет страницу скачивания русификатора для игры в разделе /file/rus на Playground.ru."""
+    for slug in _playground_slug_candidates(game_name, stopgame_slug):
+        pg_url = f"https://www.playground.ru/{slug}/file/rus"
+        try:
+            r = await client.get(pg_url)
+            if r.status_code != 200:
+                continue
+        except Exception:
+            continue
+
+        pattern = rf'href="(https://www\.playground\.ru/{re.escape(slug)}/file/[^"#]+-\d+)"[^>]*>([^<]+)<'
+        best_url = ""
+        best_score = -999
+        for file_url, raw_title in re.findall(pattern, r.text):
+            title = html_lib.unescape(raw_title).strip()
+            sc = _score_playground_file(title)
+            if sc is not None and sc > best_score:
+                best_score = sc
+                best_url = file_url
+        if best_url:
+            return best_url
+    return ""
+
+
 async def seed_from_stopgame(
     compilation_id: int,
     studio_name: str,
     *,
     check_missing_steam_audio: bool = False,
     max_pages: int = 70,
+    refresh: bool = False,
 ) -> dict[str, Any]:
-    """Загружает подборку игр со StopGame. Если check_missing_steam_audio=True, берёт только те, где в Steam нет русской озвучки."""
+    """Загружает подборку игр со StopGame и подбирает ссылки на русификаторы с Playground.ru."""
     now_iso = utc_now_iso()
     with get_conn() as conn:
         conn.execute(
@@ -453,6 +561,8 @@ async def seed_from_stopgame(
             (studio_name, f"https://stopgame.ru/games/compilation/{compilation_id}", now_iso),
         )
         studio_id = int(conn.execute("SELECT id FROM studios WHERE name = ?", (studio_name,)).fetchone()["id"])
+        if refresh:
+            conn.execute("DELETE FROM voiceovers WHERE studio_id = ?", (studio_id,))
 
     added = 0
     skipped = 0
@@ -487,7 +597,7 @@ async def seed_from_stopgame(
                     continue
 
                 try:
-                    matches = await search_steam_games(title, limit=6)
+                    matches = await search_steam_games(title, limit=20)
                     game = pick_best_steam_match(title, matches)
                     if not game:
                         skipped += 1
@@ -511,14 +621,14 @@ async def seed_from_stopgame(
                             continue
 
                     cover_url = await _resolve_cover_url(client, appid, "")
-                    game_url = f"https://stopgame.ru/game/{slug}"
+                    download_url = await resolve_playground_rusifikator(client, str(game["name"]), slug)
                     with get_conn() as conn:
                         conn.execute(
                             """
                             INSERT OR IGNORE INTO voiceovers (steam_appid, game_name, studio_id, status, download_url, cover_url, notes, updated_at)
                             VALUES (?, ?, ?, 'released', ?, ?, '', ?)
                             """,
-                            (appid, str(game["name"]), studio_id, game_url, cover_url, utc_now_iso()),
+                            (appid, str(game["name"]), studio_id, download_url, cover_url, utc_now_iso()),
                         )
                     added += 1
                     await asyncio.sleep(0.08)
