@@ -28,7 +28,15 @@ EXCLUDE_PATTERNS = [
     r"\borigin\b",
     r"\bgog\b",
     r"\bwindows\s*store\b",
-    r"\bmicrosoft\s*store\b",
+    r"\bmicrosoft\s*(store|пк|pc)\b",
+    r"\bключ\w*\s*microsoft\b",
+    r"\bbethesda(\.net)?\b",
+    r"\brockstar\s*(games|launcher)\b",
+    r"\bsocial\s*club\b",
+    r"\bbattle\.net\b",
+    r"\bpsn\b",
+    r"\bapp\s*store\b",
+    r"\bgoogle\s*play\b",
     r"\bgame\s*pass\b",
     r"\bsoundtrack\b",
     r"\bсаундтрек\b",
@@ -69,6 +77,8 @@ EXCLUDE_RE = re.compile("|".join(EXCLUDE_PATTERNS), re.IGNORECASE)
 KEY_OR_GIFT_RE = re.compile(
     r"\b(ключ\w*|key|cd-?key|gift|гифт\w*)\b", re.IGNORECASE
 )
+# Явное упоминание Steam в названии (чтобы не пролезали ключи для Microsoft Store, EGS и т.д. с общим заголовком)
+STEAM_RE = re.compile(r"\b(steam|стим)\w*\b", re.IGNORECASE)
 
 # Признаки неподходящего региона (только РФ/Россия без СНГ/КЗ/Мир и не "кроме РФ")
 RU_MENTION_RE = re.compile(r"\b(росси\w*|рф|ru)\b", re.IGNORECASE)
@@ -152,9 +162,9 @@ def _is_valid_offer(title: str, game_name: str, description: str = "") -> bool:
         return False
     if _is_ru_only(title):
         return False
-    # В описании проверяем самые жёсткие стоп-слова (офлайн-активация, общий аккаунт, аренда, Steam Guard)
+    # В описании проверяем самые жёсткие стоп-слова (офлайн-активация, общий аккаунт, аренда, Steam Guard, сторонние лаунчеры)
     if description and re.search(
-        r"\b(офф?лайн[\s-]*активац|общий\s*аккаунт|аренд[ау]|offline\s*activation|shared\s*account|steam\s*guard|логин\s*и\s*парол)\b",
+        r"\b(офф?лайн[\s-]*активац|общий\s*аккаунт|аренд[ау]|offline\s*activation|shared\s*account|steam\s*guard|логин\s*и\s*парол|microsoft\s*store|windows\s*store|epic\s*games|ubisoft\s*connect|ea\s*app|gog|xbox|playstation)\b",
         description,
         re.IGNORECASE,
     ):
@@ -199,6 +209,8 @@ async def search_plati(game_name: str, limit: int = 8) -> list[dict[str, Any]]:
             continue
         if not KEY_OR_GIFT_RE.search(title):
             continue
+        if not STEAM_RE.search(title):
+            continue
 
         offers.append(
             {
@@ -220,7 +232,7 @@ async def search_plati(game_name: str, limit: int = 8) -> list[dict[str, Any]]:
 
 async def search_ggsel(game_name: str, limit: int = 8) -> list[dict[str, Any]]:
     clean_name = _clean_search_query(game_name)
-    url = f"https://ggsel.net/search/{quote(clean_name)}"
+    url = f"https://ggsel.net/search/{quote(f'{clean_name} steam')}"
     async with make_client(use_proxy=False, timeout=12.0) as client:
         resp = await client.get(url)
         resp.raise_for_status()
@@ -259,6 +271,9 @@ async def search_ggsel(game_name: str, limit: int = 8) -> list[dict[str, Any]]:
             continue
 
         if not _is_valid_offer(title, game_name):
+            continue
+        # Обычные ключи (content_type_id=2) на GGSEL общие для всех платформ — требуем явное упоминание Steam в названии
+        if ct == 2 and not STEAM_RE.search(title):
             continue
 
         slug = str(item.get("url") or item.get("id_goods"))
