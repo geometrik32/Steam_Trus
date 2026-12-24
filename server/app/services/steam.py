@@ -284,9 +284,17 @@ async def fetch_steam_app_languages_batch(
     return results
 
 
-async def search_steam_games(query: str, limit: int = 8) -> list[dict[str, Any]]:
+def extract_steam_appid_from_url(url: str) -> int | None:
+    """Извлекает Steam AppID из ссылки вида https://store.steampowered.com/app/990080/..."""
+    if not url:
+        return None
+    m = re.search(r"store\.steampowered\.com/app/(\d+)", url, re.I)
+    return int(m.group(1)) if m else None
+
+
+async def search_steam_games(query: str, limit: int = 8, language: str = "russian") -> list[dict[str, Any]]:
     url = "https://store.steampowered.com/api/storesearch/"
-    params = {"term": query, "cc": "kz", "l": "russian"}
+    params = {"term": query, "cc": "kz", "l": language}
     async with make_client(use_proxy=True, timeout=10.0) as client:
         resp = await client.get(url, params=params)
         resp.raise_for_status()

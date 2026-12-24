@@ -6,7 +6,13 @@ from typing import Any
 
 from ..db import get_conn, utc_now_iso
 from .http_client import make_client
-from .steam import get_steam_app_kz, pick_best_steam_match, resolve_steam_header_image, search_steam_games
+from .steam import (
+    extract_steam_appid_from_url,
+    get_steam_app_kz,
+    pick_best_steam_match,
+    resolve_steam_header_image,
+    search_steam_games,
+)
 
 GAMESVOICE_API = "https://api.gamesvoice.ru/api/products"
 COOLGAMES_URL = "https://cool-games.info/rus"
@@ -16,6 +22,33 @@ TAG_RE = re.compile(r"<[^>]+>")
 async def _resolve_cover_url(client, appid: int, preview: str) -> str:
     """Возвращает рабочую ссылку на постер игры (Steam header, appdetails или preview студии)."""
     return (await resolve_steam_header_image(appid, client=client)) or preview
+
+
+async def _find_steam_game_multilang(title_eng: str, title_rus: str = "", limit: int = 8) -> dict[str, Any] | None:
+    """Ищет игру в Steam по английскому и русскому названиям с учётом языка ответа."""
+    candidates: list[tuple[str, str]] = []
+    if title_eng:
+        candidates.append((title_eng, "english"))
+    if title_rus and title_rus.lower() != title_eng.lower():
+        candidates.append((title_rus, "russian"))
+    if title_eng:
+        candidates.append((title_eng, "russian"))
+
+    for query, lang in candidates:
+        matches = await search_steam_games(query, limit=limit, language=lang)
+        game = pick_best_steam_match(query, matches)
+        if game:
+            return game
+    return None
+
+
+def _extract_gamesvoice_steam_appid(item: dict[str, Any]) -> int | None:
+    for store in item.get("stores") or []:
+        link = str((store or {}).get("link") or "")
+        appid = extract_steam_appid_from_url(link)
+        if appid:
+            return appid
+    return None
 
 
 async def seed_from_gamesvoice() -> dict[str, Any]:
@@ -35,7 +68,9 @@ async def seed_from_gamesvoice() -> dict[str, Any]:
     skipped = 0
     async with make_client(use_proxy=False, timeout=10.0) as img_client:
         for item in items:
-            title = str(item.get("title_eng") or item.get("title_rus") or "").strip()
+            title_eng = str(item.get("title_eng") or "").strip()
+            title_rus = str(item.get("title_rus") or "").strip()
+            title = title_eng or title_rus
             alias = str(item.get("alias") or "").strip()
             preview = str(item.get("preview") or "").strip()
             if not title:
@@ -51,17 +86,22 @@ async def seed_from_gamesvoice() -> dict[str, Any]:
             )
 
             try:
-                matches = await search_steam_games(title, limit=8)
-                game = pick_best_steam_match(title, matches)
-                if game:
-                    appid = int(game["appid"])
-                    game_name = str(game["name"])
+                direct_appid = _extract_gamesvoice_steam_appid(item)
+                if direct_appid:
+                    appid = direct_appid
+                    game_name = title
                     cover_url = await _resolve_cover_url(img_client, appid, preview)
                 else:
-                    # Игры или моды, которых нет в Steam (напр. Silent Hill: Alchemilla)
-                    appid = -int(item["id"])
-                    game_name = title
-                    cover_url = preview
+                    game = await _find_steam_game_multilang(title_eng, title_rus, limit=8)
+                    if game:
+                        appid = int(game["appid"])
+                        game_name = str(game["name"])
+                        cover_url = await _resolve_cover_url(img_client, appid, preview)
+                    else:
+                        # Игры или моды, которых нет в Steam (напр. Silent Hill: Alchemilla)
+                        appid = -int(item["id"])
+                        game_name = title
+                        cover_url = preview
 
                 with get_conn() as conn:
                     conn.execute(
