@@ -77,7 +77,7 @@
           hltbRefreshTimer = null;
           const currentOwned = Array.from(getOwnedAppsMap().keys());
           if (currentOwned.length) loadLibraryHltb(currentOwned, true);
-        }, 20 * 1000);
+        }, 15 * 60 * 1000);
       }
     } catch (e) {
       console.error('[SteamHub] fetch library hltb error:', e);

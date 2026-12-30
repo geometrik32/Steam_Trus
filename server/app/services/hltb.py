@@ -148,6 +148,25 @@ def get_wishlist_appids() -> list[int]:
     return [int(r["steam_appid"]) for r in rows]
 
 
+def get_tracked_appids() -> list[int]:
+    """Return wishlist + known library appids (wishlist first) for gentle background HLTB backfill."""
+    with get_conn() as conn:
+        wish_rows = conn.execute(
+            "SELECT steam_appid FROM wishlist_price_history WHERE steam_appid > 0 ORDER BY steam_appid ASC"
+        ).fetchall()
+        lib_rows = conn.execute(
+            "SELECT steam_appid FROM steam_app_languages WHERE steam_appid > 0 ORDER BY steam_appid ASC"
+        ).fetchall()
+    seen: set[int] = set()
+    ordered: list[int] = []
+    for r in (*wish_rows, *lib_rows):
+        aid = int(r["steam_appid"])
+        if aid > 0 and aid not in seen:
+            seen.add(aid)
+            ordered.append(aid)
+    return ordered
+
+
 def _save_hltb_row(
     appid: int,
     *,

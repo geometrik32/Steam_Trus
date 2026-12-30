@@ -15,6 +15,7 @@ from .services.hltb import (
     get_appids_needing_hltb,
     get_hltb_cached,
     get_hltb_cached_batch,
+    get_tracked_appids,
     get_wishlist_appids,
 )
 from .services.http_client import make_client
@@ -59,13 +60,14 @@ async def lifespan(_app: FastAPI):
     tasks = [
         asyncio.create_task(telegram_polling_loop()),
         asyncio.create_task(weekly_scheduler_loop()),
+        asyncio.create_task(_hltb_hourly_loop()),
     ]
     try:
         yield
     finally:
         for t in tasks:
             t.cancel()
-        for bg in (_lang_worker_task, _cover_backfill_task, _steam_backfill_task, _hltb_worker_task):
+        for bg in (_lang_worker_task, _cover_backfill_task, _steam_backfill_task):
             if bg and not bg.done():
                 bg.cancel()
                 tasks.append(bg)
@@ -116,7 +118,10 @@ _lang_worker_task: asyncio.Task | None = None
 _cover_backfill_task: asyncio.Task | None = None
 _steam_backfill_task: asyncio.Task | None = None
 _pending_hltb_appids: set[int] = set()
-_hltb_worker_task: asyncio.Task | None = None
+
+HLTB_BATCH_SIZE = 25
+HLTB_REQUEST_DELAY_S = 3.0
+HLTB_LOOP_INTERVAL_S = 3600.0
 
 
 def _schedule_cover_backfill() -> None:
@@ -131,28 +136,44 @@ def _schedule_steam_backfill() -> None:
         _steam_backfill_task = asyncio.create_task(backfill_wishlist_current_steam())
 
 
-async def _run_hltb_scanner() -> None:
-    consecutive_errors = 0
-    while _pending_hltb_appids:
-        appid = _pending_hltb_appids.pop()
-        res = await fetch_and_cache_hltb(appid)
-        if res.get("error"):
-            consecutive_errors += 1
-            if consecutive_errors >= 5:
-                break
-            await asyncio.sleep(20.0)
-            continue
-        consecutive_errors = 0
-        await asyncio.sleep(2.5)
+async def _hltb_hourly_loop() -> None:
+    """Бережно дозагружает до 25 игр в час из списка желаемого и библиотеки, не упираясь в лимиты зеркала."""
+    await asyncio.sleep(10.0)
+    while True:
+        try:
+            candidates = get_tracked_appids()
+            if _pending_hltb_appids:
+                seen = set(candidates)
+                for aid in sorted(_pending_hltb_appids):
+                    if aid not in seen:
+                        candidates.append(aid)
+
+            needed = get_appids_needing_hltb(candidates)
+            batch = needed[:HLTB_BATCH_SIZE]
+            consecutive_errors = 0
+
+            for appid in batch:
+                res = await fetch_and_cache_hltb(appid)
+                if res.get("error"):
+                    consecutive_errors += 1
+                    if consecutive_errors >= 3:
+                        break
+                else:
+                    consecutive_errors = 0
+                    _pending_hltb_appids.discard(appid)
+                await asyncio.sleep(HLTB_REQUEST_DELAY_S)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+        await asyncio.sleep(HLTB_LOOP_INTERVAL_S)
 
 
 def _schedule_hltb_backfill(appids: list[int]) -> int:
-    global _hltb_worker_task
     needed = get_appids_needing_hltb(appids)
     if needed:
         _pending_hltb_appids.update(needed)
-        if _hltb_worker_task is None or _hltb_worker_task.done():
-            _hltb_worker_task = asyncio.create_task(_run_hltb_scanner())
     return len(needed)
 
 
