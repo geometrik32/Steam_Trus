@@ -7,6 +7,7 @@
   let hltbByApp = new Map();
   let lastHltbFetchTs = 0;
   let hltbRefreshTimer = null;
+  let singleHltbRequestedAt = new Map();
 
   async function loadVoiceoversMap(force = false) {
     if (!force && voiceoversByApp.size > 0 && Date.now() - lastFetchTs < 6 * 3600 * 1000) {
@@ -76,7 +77,7 @@
           hltbRefreshTimer = null;
           const currentOwned = Array.from(getOwnedAppsMap().keys());
           if (currentOwned.length) loadLibraryHltb(currentOwned, true);
-        }, 60 * 1000);
+        }, 20 * 1000);
       }
     } catch (e) {
       console.error('[SteamHub] fetch library hltb error:', e);
@@ -84,24 +85,55 @@
     return hltbByApp;
   }
 
-  function formatHours(val) {
+  function fetchSingleHltbFromCache(appid) {
+    const last = singleHltbRequestedAt.get(appid) || 0;
+    if (Date.now() - last < 30 * 1000) return;
+    singleHltbRequestedAt.set(appid, Date.now());
+    fetch(`${SERVER_URL}/api/hltb/${appid}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && data.found) {
+          hltbByApp.set(appid, data);
+          updateLibraryHeaderBadge();
+        }
+      })
+      .catch(() => {});
+  }
+
+  function formatHoursNumber(val) {
     if (val == null || !Number.isFinite(Number(val)) || Number(val) <= 0) return '';
     const num = Number(val);
-    if (num >= 10) return `${Math.round(num)} ч.`;
+    if (num >= 10) return String(Math.round(num));
     const rounded = Math.round(num * 10) / 10;
-    return `${String(rounded).replace('.', ',')} ч.`;
+    return String(rounded).replace('.', ',');
+  }
+
+  function formatHours(val) {
+    const s = formatHoursNumber(val);
+    return s ? `${s} ч.` : '';
+  }
+
+  function formatHltbCompact(info) {
+    const main = formatHoursNumber(info.main_story);
+    const extras = formatHoursNumber(info.main_extras);
+    const comp = formatHoursNumber(info.completionist);
+    if (main && extras) return `${main} (${extras}) ч.`;
+    if (main) return `${main} ч.`;
+    if (extras) return `${extras} ч.`;
+    if (comp) return `${comp} ч.`;
+    return '';
   }
 
   function buildHltbTooltip(info) {
     const parts = [];
     if (info.main_story) parts.push(`сюжет ~${formatHours(info.main_story)}`);
-    if (info.main_extras) parts.push(`с доп. ~${formatHours(info.main_extras)}`);
+    if (info.main_extras) parts.push(`с допконтентом ~${formatHours(info.main_extras)}`);
     if (info.completionist) parts.push(`на 100% ~${formatHours(info.completionist)}`);
     return `HowLongToBeat: ${parts.join(' · ')}`;
   }
 
-  function pickPrimaryHours(info) {
-    return info.main_story || info.main_extras || info.completionist || null;
+  function hourglassSvg() {
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:100%;height:100%;display:block;"><path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/></svg>`;
   }
 
   function getOwnedAppsMap() {
@@ -295,18 +327,22 @@
       .sh-lib-pill.in_progress .sh-wave-icon {
         color: #f59e0b;
       }
-      .sh-hltb-lib {
-        display: inline;
-        margin-left: 4px;
-        font-size: inherit;
-        font-weight: 400;
-        color: rgba(255, 255, 255, 0.55);
-        cursor: pointer;
-        transition: color 0.15s ease-out;
-        white-space: nowrap;
+      .sh-lib-pill.bigpicture {
+        margin-right: 12px;
+        margin-left: 0;
+        padding: 0 14px;
+        font-size: 14px;
+        border-radius: 3px;
       }
-      .sh-hltb-lib:hover {
-        color: #67c1f5;
+      .sh-hltb-stat {
+        cursor: pointer;
+        transition: opacity 0.15s ease-out;
+      }
+      .sh-hltb-stat:hover {
+        opacity: 0.9;
+      }
+      .sh-hltb-stat:hover .sh-hltb-value {
+        color: #67c1f5 !important;
       }
     `;
     doc.head.appendChild(st);
@@ -385,27 +421,99 @@
   }
 
   function removeAllHltbBadges(doc) {
-    const badges = doc.querySelectorAll('.sh-hltb-lib');
+    const badges = doc.querySelectorAll('.sh-hltb-lib, .sh-hltb-stat');
     for (const b of badges) b.remove();
   }
 
-  function findPlayTimeValueEl(doc) {
+  function isBigPictureDoc(doc, refEl) {
+    try {
+      const title = String(doc.title || '');
+      if (/GamepadUI|Big Picture/i.test(title)) return true;
+      if (doc.defaultView && doc.defaultView.name && /GamepadUI/i.test(doc.defaultView.name)) return true;
+      if (refEl && typeof refEl.getBoundingClientRect === 'function') {
+        const h = refEl.getBoundingClientRect().height;
+        if (h >= 38) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function findPlayTimeElements(doc) {
     const labels = new Set(['ВЫ ИГРАЛИ', 'PLAY TIME', 'ИГРОВОЕ ВРЕМЯ']);
     const candidates = doc.querySelectorAll('div, span');
+    const win = doc.defaultView || window;
+
     for (const el of candidates) {
+      if (el.closest('.sh-hltb-stat')) continue;
       if (el.children.length > 0) continue;
-      const text = (el.textContent || '').trim().toUpperCase();
+      const text = (el.textContent || '').replace(/\u00a0/g, ' ').replace(/:$/, '').trim().toUpperCase();
       if (!labels.has(text)) continue;
-      const parent = el.parentElement;
-      if (!parent) continue;
+
+      let valueEl = null;
       let next = el.nextElementSibling;
       while (next) {
-        const valText = (next.textContent || '').trim();
-        if (valText && !next.classList.contains('sh-hltb-lib')) {
-          return next;
+        const vt = (next.textContent || '').trim();
+        if (vt && !next.classList.contains('sh-hltb-lib')) {
+          valueEl = next;
+          break;
         }
         next = next.nextElementSibling;
       }
+      if (!valueEl && el.parentElement) {
+        let pNext = el.parentElement.nextElementSibling;
+        while (pNext) {
+          const vt = (pNext.textContent || '').trim();
+          if (vt) {
+            valueEl = pNext;
+            break;
+          }
+          pNext = pNext.nextElementSibling;
+        }
+      }
+      if (!valueEl) continue;
+
+      // Поднимаемся до колонки в горизонтальном ряду (ПОСЛЕДНИЙ ЗАПУСК / ВЫ ИГРАЛИ / ДОСТИЖЕНИЯ)
+      let statBlock = el;
+      let cur = el.parentElement;
+      for (let depth = 0; depth < 5 && cur && cur !== doc.body; depth += 1) {
+        const parent = cur.parentElement;
+        if (!parent || parent === doc.body) break;
+        const pStyle = win.getComputedStyle(parent);
+        const isRow =
+          (pStyle.display === 'flex' || pStyle.display === 'inline-flex') &&
+          String(pStyle.flexDirection || 'row').startsWith('row');
+        const siblingCount = Array.from(parent.children).filter(
+          (ch) => !ch.classList.contains('sh-hltb-stat')
+        ).length;
+        if (isRow && siblingCount >= 2) {
+          const cText = (cur.textContent || '').toUpperCase();
+          // Убеждаемся, что не захватили лишний блок вроде «ПОСЛЕДНИЙ ЗАПУСК» или «ДОСТИЖЕНИЯ»
+          const containsOther =
+            cText.includes('ПОСЛЕДНИЙ ЗАПУСК') ||
+            cText.includes('LAST PLAYED') ||
+            cText.includes('ДОСТИЖЕНИЯ') ||
+            cText.includes('ACHIEVEMENTS');
+          if (!containsOther) {
+            statBlock = cur;
+            break;
+          }
+        }
+        cur = parent;
+      }
+
+      if (statBlock && statBlock !== el && statBlock.parentElement) {
+        return { labelEl: el, valueEl, statBlock };
+      }
+    }
+    return null;
+  }
+
+  function findLeafByText(root, targetUpper) {
+    const els = root.querySelectorAll('div, span');
+    for (const el of els) {
+      if (el.children.length > 0) continue;
+      const t = (el.textContent || '').replace(/\u00a0/g, ' ').replace(/:$/, '').trim().toUpperCase();
+      if (t === targetUpper) return el;
     }
     return null;
   }
@@ -416,36 +524,104 @@
       return;
     }
     const info = hltbByApp.get(appid);
-    const primaryHours = info ? pickPrimaryHours(info) : null;
-    if (!info || !primaryHours) {
+    if (!info) {
+      removeAllHltbBadges(doc);
+      fetchSingleHltbFromCache(appid);
+      return;
+    }
+    const compact = formatHltbCompact(info);
+    if (!compact) {
       removeAllHltbBadges(doc);
       return;
     }
 
-    const valueEl = findPlayTimeValueEl(doc);
-    if (!valueEl) return;
+    const found = findPlayTimeElements(doc);
+    if (!found) return;
 
     if (!doc.getElementById('sh-lib-styles')) {
       injectLibStyles(doc);
     }
 
-    const labelText = `· из ~${formatHours(primaryHours)}`;
-    const existing = valueEl.querySelector('.sh-hltb-lib');
-    if (existing && existing.dataset.appid === String(appid) && existing.textContent === labelText) {
+    const existing = doc.querySelector('.sh-hltb-stat');
+    if (
+      existing &&
+      existing.dataset.appid === String(appid) &&
+      existing.dataset.value === compact
+    ) {
       return;
     }
     removeAllHltbBadges(doc);
 
-    const span = doc.createElement('span');
-    span.className = 'sh-hltb-lib';
-    span.dataset.appid = String(appid);
-    span.textContent = labelText;
-    span.title = buildHltbTooltip(info);
-    span.addEventListener('click', (e) => {
+    const { statBlock, labelEl, valueEl } = found;
+    const clone = statBlock.cloneNode(true);
+    clone.classList.add('sh-hltb-stat');
+    clone.dataset.appid = String(appid);
+    clone.dataset.value = compact;
+    clone.title = buildHltbTooltip(info);
+
+    const origLabelUpper = (labelEl.textContent || '').replace(/\u00a0/g, ' ').replace(/:$/, '').trim().toUpperCase();
+    const clonedLabel = findLeafByText(clone, origLabelUpper);
+    if (clonedLabel) {
+      clonedLabel.textContent = 'ПРОДОЛЖИТЕЛЬНОСТЬ ИГРЫ';
+    }
+
+    const origValText = (valueEl.textContent || '').replace(/\u00a0/g, ' ').trim().toUpperCase();
+    const clonedVal = findLeafByText(clone, origValText);
+    if (clonedVal) {
+      clonedVal.textContent = compact;
+      clonedVal.classList.add('sh-hltb-value');
+    } else {
+      const candidates = clone.querySelectorAll('div, span');
+      for (const c of candidates) {
+        if (c === clonedLabel || c.children.length > 0) continue;
+        if ((c.textContent || '').trim()) {
+          c.textContent = compact;
+          c.classList.add('sh-hltb-value');
+          break;
+        }
+      }
+    }
+
+    // В десктопном Steam заменяем иконку часов на песочные часы того же размера и цвета
+    const origSvg = clone.querySelector('svg');
+    if (origSvg && origSvg.parentElement) {
+      const wrapper = origSvg.parentElement;
+      const win = doc.defaultView || window;
+      const color = win.getComputedStyle(statBlock.querySelector('svg') || origSvg).color;
+      origSvg.outerHTML = hourglassSvg();
+      const newSvg = wrapper.querySelector('svg');
+      if (newSvg && color) {
+        newSvg.style.color = color;
+      }
+    }
+
+    clone.addEventListener('click', (e) => {
       e.stopPropagation();
       if (info.hltb_url) openExternalUrl(info.hltb_url);
     });
-    valueEl.appendChild(span);
+
+    statBlock.parentElement.insertBefore(clone, statBlock.nextSibling);
+  }
+
+  function findVoiceoverPillTarget(anchor) {
+    const parent = anchor.parentElement;
+    if (!parent) return null;
+    // В Big Picture кнопка управления (🎮) стоит слева от шестерёнки (⚙) — вставляем плашку левее всей группы иконок
+    let insertBeforeEl = anchor;
+    const isBp = isBigPictureDoc(anchor.ownerDocument, anchor);
+    if (isBp) {
+      let prev = anchor.previousElementSibling;
+      while (prev && !prev.classList.contains('sh-lib-pill')) {
+        const rect = prev.getBoundingClientRect();
+        if (rect.width > 0 && rect.width <= 80 && rect.height >= 28) {
+          insertBeforeEl = prev;
+          prev = prev.previousElementSibling;
+        } else {
+          break;
+        }
+      }
+    }
+    return { parent, insertBeforeEl, isBp };
   }
 
   function updateLibraryHeaderBadge() {
@@ -460,13 +636,6 @@
     if (!docs.length && document && document.body) docs.push(document);
 
     for (const doc of docs) {
-      const anchors = findMenuButtonContainers(doc);
-      if (!anchors.length) {
-        removeAllPills(doc);
-        removeAllHltbBadges(doc);
-        continue;
-      }
-
       const appid = detectAppIdInLibDoc(doc);
       if (!appid) {
         removeAllPills(doc);
@@ -475,6 +644,12 @@
       }
 
       updateLibraryHltbBadge(doc, appid);
+
+      const anchors = findMenuButtonContainers(doc);
+      if (!anchors.length) {
+        removeAllPills(doc);
+        continue;
+      }
 
       const entries = voiceoversByApp.get(appid);
       if (!entries || !entries.length) {
@@ -490,24 +665,37 @@
       const isReleased = primary.status === 'released';
 
       for (const anchor of anchors) {
-        const parent = anchor.parentElement;
-        if (!parent) continue;
+        const target = findVoiceoverPillTarget(anchor);
+        if (!target) continue;
+        const { parent, insertBeforeEl, isBp } = target;
 
         const existing = parent.querySelector('.sh-lib-pill');
-        if (existing && existing.dataset.appid === String(appid)) continue;
+        if (
+          existing &&
+          existing.dataset.appid === String(appid) &&
+          existing.nextElementSibling === insertBeforeEl
+        ) {
+          continue;
+        }
         if (existing) existing.remove();
 
         const pill = doc.createElement('button');
         pill.type = 'button';
         pill.dataset.appid = String(appid);
-        pill.className = `sh-lib-pill ${isReleased ? 'released' : 'in_progress'}`;
-        pill.innerHTML = `<span class="sh-wave-icon">${voiceWaveSvg(15)}</span><span>${isReleased ? 'Озвучка' : 'Скоро'}</span>`;
+        pill.className = `sh-lib-pill ${isReleased ? 'released' : 'in_progress'}${isBp ? ' bigpicture' : ''}`;
+        pill.innerHTML = `<span class="sh-wave-icon">${voiceWaveSvg(isBp ? 17 : 15)}</span><span>${isReleased ? 'Озвучка' : 'Скоро'}</span>`;
+        if (isBp) {
+          const refH = Math.round(insertBeforeEl.getBoundingClientRect().height || anchor.getBoundingClientRect().height);
+          if (refH >= 32 && refH <= 56) {
+            pill.style.height = `${refH}px`;
+          }
+        }
         pill.addEventListener('click', (e) => {
           e.stopPropagation();
           if (primary.download_url) openExternalUrl(primary.download_url);
         });
 
-        parent.insertBefore(pill, anchor);
+        parent.insertBefore(pill, insertBeforeEl);
       }
     }
   }

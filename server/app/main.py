@@ -143,7 +143,7 @@ async def _run_hltb_scanner() -> None:
             await asyncio.sleep(5.0)
             continue
         consecutive_errors = 0
-        await asyncio.sleep(0.6)
+        await asyncio.sleep(0.35)
 
 
 def _schedule_hltb_backfill(appids: list[int]) -> int:

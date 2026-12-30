@@ -199,14 +199,13 @@ async def _request_hltb_api(appid: int) -> tuple[str, dict[str, Any] | None]:
     Returns ('ok', data), ('not_found', None), or ('error', None) on transient failures.
     """
     url = f"{HLTB_API_BASE}/{appid}"
-    proxy_modes = [False]
-    if settings.proxy_url:
-        proxy_modes.append(True)
+    # На сервере прямое подключение часто уходит в таймаут, поэтому при наличии прокси идём сразу через него
+    proxy_modes = [True, False] if settings.proxy_url else [False]
 
     last_status = "error"
     for use_proxy in proxy_modes:
         try:
-            async with make_client(use_proxy=use_proxy, timeout=10.0) as client:
+            async with make_client(use_proxy=use_proxy, timeout=8.0) as client:
                 resp = await client.get(url)
             if resp.status_code in (400, 404):
                 return "not_found", None
