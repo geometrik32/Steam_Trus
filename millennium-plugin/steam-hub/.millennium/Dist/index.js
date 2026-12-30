@@ -430,6 +430,8 @@
       const title = String(doc.title || '');
       if (/GamepadUI|Big Picture/i.test(title)) return true;
       if (doc.defaultView && doc.defaultView.name && /GamepadUI/i.test(doc.defaultView.name)) return true;
+      if (doc.body && doc.body.classList && doc.body.classList.contains('BasicUI')) return true;
+      if (refEl && typeof refEl.closest === 'function' && refEl.closest('.BasicUI')) return true;
       if (refEl && typeof refEl.getBoundingClientRect === 'function') {
         const h = refEl.getBoundingClientRect().height;
         if (h >= 38) return true;
@@ -440,9 +442,36 @@
 
   function findPlayTimeElements(doc) {
     const labels = new Set(['ВЫ ИГРАЛИ', 'PLAY TIME', 'ИГРОВОЕ ВРЕМЯ']);
-    const candidates = doc.querySelectorAll('div, span');
-    const win = doc.defaultView || window;
 
+    // 1. Точный поиск по реальным классам Steam (обычный режим и Big Picture)
+    const knownPlayBlocks = doc.querySelectorAll('.pcJlQbCSw0s-.lMK7gi3by4c-');
+    for (const block of knownPlayBlocks) {
+      if (block.closest('.sh-hltb-stat') || !block.parentElement) continue;
+      const text = (block.textContent || '').replace(/\u00a0/g, ' ').toUpperCase();
+      if (!text.includes('ВЫ ИГРАЛИ') && !text.includes('PLAY TIME') && !text.includes('ИГРОВОЕ ВРЕМЯ')) {
+        continue;
+      }
+      const labelEl = block.querySelector('.uTs6uvkNsJc-') || findLeafByTexts(block, labels);
+      const valueEl = block.querySelector('._2a1N51LfkC0-');
+      if (labelEl && valueEl) {
+        return { labelEl, valueEl, statBlock: block, isKnownClass: true };
+      }
+    }
+
+    // 2. Поиск среди всех блоков GameStat (если Steam сменит класс-модификатор lMK7gi3by4c-)
+    const allStatBlocks = doc.querySelectorAll('.pcJlQbCSw0s-');
+    for (const block of allStatBlocks) {
+      if (block.closest('.sh-hltb-stat') || !block.parentElement) continue;
+      const labelEl = findLeafByTexts(block, labels);
+      if (!labelEl) continue;
+      const valueEl = block.querySelector('._2a1N51LfkC0-') || labelEl.nextElementSibling;
+      if (valueEl) {
+        return { labelEl, valueEl, statBlock: block, isKnownClass: true };
+      }
+    }
+
+    // 3. Запасной поиск по тексту на случай будущих обновлений Steam
+    const candidates = doc.querySelectorAll('div, span');
     for (const el of candidates) {
       if (el.closest('.sh-hltb-stat')) continue;
       if (el.children.length > 0) continue;
@@ -452,155 +481,153 @@
       let valueEl = null;
       let next = el.nextElementSibling;
       while (next) {
-        const vt = (next.textContent || '').trim();
-        if (vt && !next.classList.contains('sh-hltb-lib')) {
+        if ((next.textContent || '').trim()) {
           valueEl = next;
           break;
         }
         next = next.nextElementSibling;
       }
-      if (!valueEl && el.parentElement) {
-        let pNext = el.parentElement.nextElementSibling;
-        while (pNext) {
-          const vt = (pNext.textContent || '').trim();
-          if (vt) {
-            valueEl = pNext;
-            break;
-          }
-          pNext = pNext.nextElementSibling;
-        }
-      }
       if (!valueEl) continue;
 
-      // Поднимаемся до колонки в горизонтальном ряду (ПОСЛЕДНИЙ ЗАПУСК / ВЫ ИГРАЛИ / ДОСТИЖЕНИЯ)
-      let statBlock = el;
+      // Поднимаемся выше пары [иконка + текст], пока родитель не станет общим рядом статистики
       let cur = el.parentElement;
-      for (let depth = 0; depth < 5 && cur && cur !== doc.body; depth += 1) {
+      for (let depth = 0; depth < 6 && cur && cur !== doc.body; depth += 1) {
         const parent = cur.parentElement;
         if (!parent || parent === doc.body) break;
-        const pStyle = win.getComputedStyle(parent);
-        const isRow =
-          (pStyle.display === 'flex' || pStyle.display === 'inline-flex') &&
-          String(pStyle.flexDirection || 'row').startsWith('row');
-        const siblingCount = Array.from(parent.children).filter(
-          (ch) => !ch.classList.contains('sh-hltb-stat')
-        ).length;
-        if (isRow && siblingCount >= 2) {
+        const pText = (parent.textContent || '').toUpperCase();
+        const hasNeighborStat =
+          pText.includes('ПОСЛЕДНИЙ ЗАПУСК') ||
+          pText.includes('LAST PLAYED') ||
+          pText.includes('ДОСТИЖЕНИЯ') ||
+          pText.includes('ACHIEVEMENTS') ||
+          pText.includes('ОБЛАЧНЫЕ СОХРАНЕНИЯ') ||
+          pText.includes('CLOUD STATUS');
+        if (hasNeighborStat) {
           const cText = (cur.textContent || '').toUpperCase();
-          // Убеждаемся, что не захватили лишний блок вроде «ПОСЛЕДНИЙ ЗАПУСК» или «ДОСТИЖЕНИЯ»
           const containsOther =
             cText.includes('ПОСЛЕДНИЙ ЗАПУСК') ||
             cText.includes('LAST PLAYED') ||
             cText.includes('ДОСТИЖЕНИЯ') ||
             cText.includes('ACHIEVEMENTS');
           if (!containsOther) {
-            statBlock = cur;
-            break;
+            return { labelEl: el, valueEl, statBlock: cur, isKnownClass: false };
           }
         }
         cur = parent;
       }
+    }
+    return null;
+  }
 
-      if (statBlock && statBlock !== el && statBlock.parentElement) {
-        return { labelEl: el, valueEl, statBlock };
-      }
+  function findLeafByTexts(root, targetUpperSet) {
+    const els = root.querySelectorAll('div, span');
+    for (const el of els) {
+      if (el.children.length > 0) continue;
+      const t = (el.textContent || '').replace(/\u00a0/g, ' ').replace(/:$/, '').trim().toUpperCase();
+      if (targetUpperSet.has(t)) return el;
     }
     return null;
   }
 
   function findLeafByText(root, targetUpper) {
-    const els = root.querySelectorAll('div, span');
-    for (const el of els) {
-      if (el.children.length > 0) continue;
-      const t = (el.textContent || '').replace(/\u00a0/g, ' ').replace(/:$/, '').trim().toUpperCase();
-      if (t === targetUpper) return el;
-    }
-    return null;
+    return findLeafByTexts(root, new Set([targetUpper]));
   }
 
   function updateLibraryHltbBadge(doc, appid) {
-    if (!appid) {
+    try {
+      if (!appid) {
+        removeAllHltbBadges(doc);
+        return;
+      }
+      const info = hltbByApp.get(appid);
+      if (!info) {
+        removeAllHltbBadges(doc);
+        fetchSingleHltbFromCache(appid);
+        return;
+      }
+      const compact = formatHltbCompact(info);
+      if (!compact) {
+        removeAllHltbBadges(doc);
+        return;
+      }
+
+      const found = findPlayTimeElements(doc);
+      if (!found) return;
+
+      if (!doc.getElementById('sh-lib-styles')) {
+        injectLibStyles(doc);
+      }
+
+      const existing = doc.querySelector('.sh-hltb-stat');
+      if (
+        existing &&
+        existing.dataset.appid === String(appid) &&
+        existing.dataset.value === compact &&
+        existing.parentElement === found.statBlock.parentElement
+      ) {
+        return;
+      }
       removeAllHltbBadges(doc);
-      return;
-    }
-    const info = hltbByApp.get(appid);
-    if (!info) {
-      removeAllHltbBadges(doc);
-      fetchSingleHltbFromCache(appid);
-      return;
-    }
-    const compact = formatHltbCompact(info);
-    if (!compact) {
-      removeAllHltbBadges(doc);
-      return;
-    }
 
-    const found = findPlayTimeElements(doc);
-    if (!found) return;
+      const { statBlock, labelEl, valueEl, isKnownClass } = found;
+      const clone = statBlock.cloneNode(true);
+      clone.classList.add('sh-hltb-stat');
+      clone.dataset.appid = String(appid);
+      clone.dataset.value = compact;
+      clone.title = buildHltbTooltip(info);
 
-    if (!doc.getElementById('sh-lib-styles')) {
-      injectLibStyles(doc);
-    }
+      let clonedLabel = isKnownClass ? clone.querySelector('.uTs6uvkNsJc-') : null;
+      if (!clonedLabel) {
+        const origLabelUpper = (labelEl.textContent || '').replace(/\u00a0/g, ' ').replace(/:$/, '').trim().toUpperCase();
+        clonedLabel = findLeafByText(clone, origLabelUpper);
+      }
+      if (clonedLabel) {
+        clonedLabel.textContent = 'ПРОДОЛЖИТЕЛЬНОСТЬ ИГРЫ';
+      }
 
-    const existing = doc.querySelector('.sh-hltb-stat');
-    if (
-      existing &&
-      existing.dataset.appid === String(appid) &&
-      existing.dataset.value === compact
-    ) {
-      return;
-    }
-    removeAllHltbBadges(doc);
-
-    const { statBlock, labelEl, valueEl } = found;
-    const clone = statBlock.cloneNode(true);
-    clone.classList.add('sh-hltb-stat');
-    clone.dataset.appid = String(appid);
-    clone.dataset.value = compact;
-    clone.title = buildHltbTooltip(info);
-
-    const origLabelUpper = (labelEl.textContent || '').replace(/\u00a0/g, ' ').replace(/:$/, '').trim().toUpperCase();
-    const clonedLabel = findLeafByText(clone, origLabelUpper);
-    if (clonedLabel) {
-      clonedLabel.textContent = 'ПРОДОЛЖИТЕЛЬНОСТЬ ИГРЫ';
-    }
-
-    const origValText = (valueEl.textContent || '').replace(/\u00a0/g, ' ').trim().toUpperCase();
-    const clonedVal = findLeafByText(clone, origValText);
-    if (clonedVal) {
-      clonedVal.textContent = compact;
-      clonedVal.classList.add('sh-hltb-value');
-    } else {
-      const candidates = clone.querySelectorAll('div, span');
-      for (const c of candidates) {
-        if (c === clonedLabel || c.children.length > 0) continue;
-        if ((c.textContent || '').trim()) {
-          c.textContent = compact;
-          c.classList.add('sh-hltb-value');
-          break;
+      let clonedVal = isKnownClass ? clone.querySelector('._2a1N51LfkC0-') : null;
+      if (!clonedVal) {
+        const origValText = (valueEl.textContent || '').replace(/\u00a0/g, ' ').trim().toUpperCase();
+        clonedVal = findLeafByText(clone, origValText);
+      }
+      if (clonedVal) {
+        clonedVal.textContent = compact;
+        clonedVal.classList.add('sh-hltb-value');
+      } else {
+        const candidates = clone.querySelectorAll('div, span');
+        for (const c of candidates) {
+          if (c === clonedLabel || c.children.length > 0) continue;
+          if ((c.textContent || '').trim()) {
+            c.textContent = compact;
+            c.classList.add('sh-hltb-value');
+            break;
+          }
         }
       }
-    }
 
-    // В десктопном Steam заменяем иконку часов на песочные часы того же размера и цвета
-    const origSvg = clone.querySelector('svg');
-    if (origSvg && origSvg.parentElement) {
-      const wrapper = origSvg.parentElement;
-      const win = doc.defaultView || window;
-      const color = win.getComputedStyle(statBlock.querySelector('svg') || origSvg).color;
-      origSvg.outerHTML = hourglassSvg();
-      const newSvg = wrapper.querySelector('svg');
-      if (newSvg && color) {
-        newSvg.style.color = color;
+      // В десктопном Steam заменяем иконку часов на песочные часы (в Big Picture обёртка скрывается самим Steam через .BasicUI)
+      const origSvg = clone.querySelector('svg');
+      if (origSvg && origSvg.parentElement) {
+        const wrapper = origSvg.parentElement;
+        const win = doc.defaultView || window;
+        const srcSvg = statBlock.querySelector('svg');
+        const color = srcSvg ? win.getComputedStyle(srcSvg).color : '';
+        wrapper.innerHTML = hourglassSvg();
+        const newSvg = wrapper.querySelector('svg');
+        if (newSvg && color) {
+          newSvg.style.color = color;
+        }
       }
+
+      clone.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (info.hltb_url) openExternalUrl(info.hltb_url);
+      });
+
+      statBlock.parentElement.insertBefore(clone, statBlock.nextSibling);
+    } catch (e) {
+      console.error('[SteamHub] hltb render error:', e);
     }
-
-    clone.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (info.hltb_url) openExternalUrl(info.hltb_url);
-    });
-
-    statBlock.parentElement.insertBefore(clone, statBlock.nextSibling);
   }
 
   function findVoiceoverPillTarget(anchor) {

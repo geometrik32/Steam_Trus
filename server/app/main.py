@@ -140,10 +140,10 @@ async def _run_hltb_scanner() -> None:
             consecutive_errors += 1
             if consecutive_errors >= 5:
                 break
-            await asyncio.sleep(5.0)
+            await asyncio.sleep(20.0)
             continue
         consecutive_errors = 0
-        await asyncio.sleep(0.35)
+        await asyncio.sleep(2.5)
 
 
 def _schedule_hltb_backfill(appids: list[int]) -> int:
