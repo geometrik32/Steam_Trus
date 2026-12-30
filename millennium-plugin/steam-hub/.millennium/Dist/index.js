@@ -133,7 +133,7 @@
   }
 
   function hourglassSvg() {
-    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:100%;height:100%;display:block;"><path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/></svg>`;
+    return `<svg viewBox="0 0 24 24" fill="currentColor"><rect x="9.5" y="2.8" width="5" height="1.9" rx=".95"/><rect x="16.4" y="4.8" width="2.2" height="3.2" rx=".8" transform="rotate(42 17.5 6.4)"/><path d="M12 5.8a7.6 7.6 0 1 0 0 15.2 7.6 7.6 0 0 0 0-15.2Zm1 8.1h-2V9h2v4.9Z"/></svg>`;
   }
 
   function getOwnedAppsMap() {
