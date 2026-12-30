@@ -4,6 +4,9 @@
   const SERVER_URL = 'https://steam.aat-terra.ru';
   let voiceoversByApp = new Map();
   let lastFetchTs = 0;
+  let hltbByApp = new Map();
+  let lastHltbFetchTs = 0;
+  let hltbRefreshTimer = null;
 
   async function loadVoiceoversMap(force = false) {
     if (!force && voiceoversByApp.size > 0 && Date.now() - lastFetchTs < 6 * 3600 * 1000) {
@@ -42,6 +45,63 @@
       console.error('[SteamHub] fetch official ru audio error:', e);
       return [];
     }
+  }
+
+  async function loadLibraryHltb(ownedIds, force = false) {
+    if (!ownedIds || !ownedIds.length) return hltbByApp;
+    if (!force && hltbByApp.size > 0 && Date.now() - lastHltbFetchTs < 6 * 3600 * 1000) {
+      return hltbByApp;
+    }
+    try {
+      const res = await fetch(`${SERVER_URL}/api/library/hltb`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ appids: ownedIds }),
+      });
+      if (!res.ok) return hltbByApp;
+      const data = await res.json();
+      const map = new Map();
+      const items = (data && data.items) || {};
+      for (const [k, v] of Object.entries(items)) {
+        const id = Number(k);
+        if (id > 0 && v && v.found) {
+          map.set(id, v);
+        }
+      }
+      hltbByApp = map;
+      lastHltbFetchTs = Date.now();
+      const pending = Number(data && data.pending_count) || 0;
+      if (pending > 0 && !hltbRefreshTimer) {
+        hltbRefreshTimer = setTimeout(() => {
+          hltbRefreshTimer = null;
+          const currentOwned = Array.from(getOwnedAppsMap().keys());
+          if (currentOwned.length) loadLibraryHltb(currentOwned, true);
+        }, 60 * 1000);
+      }
+    } catch (e) {
+      console.error('[SteamHub] fetch library hltb error:', e);
+    }
+    return hltbByApp;
+  }
+
+  function formatHours(val) {
+    if (val == null || !Number.isFinite(Number(val)) || Number(val) <= 0) return '';
+    const num = Number(val);
+    if (num >= 10) return `${Math.round(num)} ч.`;
+    const rounded = Math.round(num * 10) / 10;
+    return `${String(rounded).replace('.', ',')} ч.`;
+  }
+
+  function buildHltbTooltip(info) {
+    const parts = [];
+    if (info.main_story) parts.push(`сюжет ~${formatHours(info.main_story)}`);
+    if (info.main_extras) parts.push(`с доп. ~${formatHours(info.main_extras)}`);
+    if (info.completionist) parts.push(`на 100% ~${formatHours(info.completionist)}`);
+    return `HowLongToBeat: ${parts.join(' · ')}`;
+  }
+
+  function pickPrimaryHours(info) {
+    return info.main_story || info.main_extras || info.completionist || null;
   }
 
   function getOwnedAppsMap() {
@@ -158,6 +218,7 @@
     if (!ownedMap.size || !map.size) return false;
 
     const ownedIds = Array.from(ownedMap.keys());
+    loadLibraryHltb(ownedIds);
     const officialRuIds = await fetchOfficialRussianAudioIds(ownedIds);
 
     const rusSet = new Set(officialRuIds.filter((id) => ownedMap.has(id)));
@@ -220,11 +281,32 @@
         display: inline-flex;
         align-items: center;
       }
+      .sh-lib-pill.released {
+        color: #d2efa9;
+        background: linear-gradient(to right, #75b022 5%, #588a1b 95%);
+      }
+      .sh-lib-pill.released:hover {
+        color: #ffffff;
+        background: linear-gradient(to right, #8ed629 5%, #6aa621 95%);
+      }
       .sh-lib-pill.released .sh-wave-icon {
-        color: #a4d007;
+        color: inherit;
       }
       .sh-lib-pill.in_progress .sh-wave-icon {
         color: #f59e0b;
+      }
+      .sh-hltb-lib {
+        display: inline;
+        margin-left: 4px;
+        font-size: inherit;
+        font-weight: 400;
+        color: rgba(255, 255, 255, 0.55);
+        cursor: pointer;
+        transition: color 0.15s ease-out;
+        white-space: nowrap;
+      }
+      .sh-hltb-lib:hover {
+        color: #67c1f5;
       }
     `;
     doc.head.appendChild(st);
@@ -302,6 +384,70 @@
     for (const p of pills) p.remove();
   }
 
+  function removeAllHltbBadges(doc) {
+    const badges = doc.querySelectorAll('.sh-hltb-lib');
+    for (const b of badges) b.remove();
+  }
+
+  function findPlayTimeValueEl(doc) {
+    const labels = new Set(['ВЫ ИГРАЛИ', 'PLAY TIME', 'ИГРОВОЕ ВРЕМЯ']);
+    const candidates = doc.querySelectorAll('div, span');
+    for (const el of candidates) {
+      if (el.children.length > 0) continue;
+      const text = (el.textContent || '').trim().toUpperCase();
+      if (!labels.has(text)) continue;
+      const parent = el.parentElement;
+      if (!parent) continue;
+      let next = el.nextElementSibling;
+      while (next) {
+        const valText = (next.textContent || '').trim();
+        if (valText && !next.classList.contains('sh-hltb-lib')) {
+          return next;
+        }
+        next = next.nextElementSibling;
+      }
+    }
+    return null;
+  }
+
+  function updateLibraryHltbBadge(doc, appid) {
+    if (!appid) {
+      removeAllHltbBadges(doc);
+      return;
+    }
+    const info = hltbByApp.get(appid);
+    const primaryHours = info ? pickPrimaryHours(info) : null;
+    if (!info || !primaryHours) {
+      removeAllHltbBadges(doc);
+      return;
+    }
+
+    const valueEl = findPlayTimeValueEl(doc);
+    if (!valueEl) return;
+
+    if (!doc.getElementById('sh-lib-styles')) {
+      injectLibStyles(doc);
+    }
+
+    const labelText = `· из ~${formatHours(primaryHours)}`;
+    const existing = valueEl.querySelector('.sh-hltb-lib');
+    if (existing && existing.dataset.appid === String(appid) && existing.textContent === labelText) {
+      return;
+    }
+    removeAllHltbBadges(doc);
+
+    const span = doc.createElement('span');
+    span.className = 'sh-hltb-lib';
+    span.dataset.appid = String(appid);
+    span.textContent = labelText;
+    span.title = buildHltbTooltip(info);
+    span.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (info.hltb_url) openExternalUrl(info.hltb_url);
+    });
+    valueEl.appendChild(span);
+  }
+
   function updateLibraryHeaderBadge() {
     const docs = [];
     if (window.g_PopupManager && typeof window.g_PopupManager.GetPopups === 'function') {
@@ -317,14 +463,18 @@
       const anchors = findMenuButtonContainers(doc);
       if (!anchors.length) {
         removeAllPills(doc);
+        removeAllHltbBadges(doc);
         continue;
       }
 
       const appid = detectAppIdInLibDoc(doc);
       if (!appid) {
         removeAllPills(doc);
+        removeAllHltbBadges(doc);
         continue;
       }
+
+      updateLibraryHltbBadge(doc, appid);
 
       const entries = voiceoversByApp.get(appid);
       if (!entries || !entries.length) {

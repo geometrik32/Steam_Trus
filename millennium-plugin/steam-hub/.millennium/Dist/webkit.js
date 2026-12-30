@@ -222,6 +222,32 @@
       }
       .sh-market-brand.ggsel { color: #44cf5e; }
       .sh-market-brand.plati { color: #ffa726; }
+      .sh-hltb-row {
+        margin-top: 6px;
+      }
+      .sh-hltb-link,
+      .sh-hltb-btn {
+        color: #67c1f5 !important;
+        background: none;
+        border: none;
+        padding: 0;
+        margin: 0;
+        font-family: inherit;
+        font-size: inherit;
+        cursor: pointer;
+        text-decoration: none;
+      }
+      .sh-hltb-link:hover,
+      .sh-hltb-btn:hover {
+        color: #ffffff !important;
+      }
+      .sh-hltb-btn:disabled {
+        color: #8f98a0 !important;
+        cursor: wait;
+      }
+      .sh-hltb-muted {
+        color: #8f98a0;
+      }
     `;
     document.head.appendChild(style);
   }
@@ -568,11 +594,110 @@
     }
   }
 
+  function formatHltbHours(val) {
+    if (val == null || !Number.isFinite(Number(val)) || Number(val) <= 0) return '';
+    const num = Number(val);
+    if (num >= 10) return `${Math.round(num)} ч.`;
+    const rounded = Math.round(num * 10) / 10;
+    return `${String(rounded).replace('.', ',')} ч.`;
+  }
+
+  function buildHltbSummary(data) {
+    const main = formatHltbHours(data.main_story);
+    const extras = formatHltbHours(data.main_extras);
+    const comp = formatHltbHours(data.completionist);
+    if (main && extras) return `~${main} (доп. ~${extras})`;
+    if (main) return `~${main}`;
+    if (extras) return `~${extras}`;
+    if (comp) return `100%: ~${comp}`;
+    return '';
+  }
+
+  function buildHltbTooltip(data) {
+    const parts = [];
+    if (data.main_story) parts.push(`сюжет ~${formatHltbHours(data.main_story)}`);
+    if (data.main_extras) parts.push(`с доп. ~${formatHltbHours(data.main_extras)}`);
+    if (data.completionist) parts.push(`на 100% ~${formatHltbHours(data.completionist)}`);
+    return `HowLongToBeat: ${parts.join(' · ')}`;
+  }
+
+  function findStoreMetaAnchor() {
+    const devRows = document.querySelectorAll('.glance_ctn_responsive_left .dev_row');
+    if (devRows.length) return devRows[devRows.length - 1];
+    return document.querySelector('.glance_ctn_responsive_left .release_date, .glance_ctn_responsive_left .user_reviews');
+  }
+
+  function fillHltbSummaryEl(summaryEl, appid, data) {
+    if (data && data.found) {
+      const text = buildHltbSummary(data);
+      const tip = buildHltbTooltip(data);
+      if (data.hltb_url) {
+        summaryEl.innerHTML = `<a class="sh-hltb-link" href="${data.hltb_url}" target="_blank" rel="noopener noreferrer" data-sh-tip="${tip.replace(/"/g, '&quot;')}">${text}</a>`;
+      } else {
+        summaryEl.innerHTML = `<span data-sh-tip="${tip.replace(/"/g, '&quot;')}">${text}</span>`;
+      }
+      return;
+    }
+
+    if (data && data.cached && data.status === 'not_found') {
+      summaryEl.innerHTML = '<span class="sh-hltb-muted">Нет данных на HowLongToBeat</span>';
+      return;
+    }
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'sh-hltb-btn';
+    btn.textContent = data && data.error ? 'Ошибка · Повторить' : 'Показать';
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      btn.textContent = 'Загрузка…';
+      try {
+        const fetched = await fetchJson(`/api/hltb/${appid}?fetch=true`);
+        fillHltbSummaryEl(summaryEl, appid, fetched);
+      } catch (_) {
+        fillHltbSummaryEl(summaryEl, appid, { error: true });
+      }
+    });
+    summaryEl.innerHTML = '';
+    summaryEl.appendChild(btn);
+  }
+
+  async function initHltbStoreRow(appid) {
+    if (document.getElementById('sh-hltb-row')) return;
+    const anchor = findStoreMetaAnchor();
+    if (!anchor || !anchor.parentNode) return;
+
+    let data = null;
+    try {
+      data = await fetchJson(`/api/hltb/${appid}`);
+    } catch (_) {
+      return;
+    }
+
+    if (document.getElementById('sh-hltb-row')) return;
+    // Если уже проверяли раньше и игры нет на HLTB — не захламляем карточку
+    if (data && data.cached && data.status === 'not_found') return;
+
+    const row = document.createElement('div');
+    row.id = 'sh-hltb-row';
+    row.className = 'dev_row sh-hltb-row';
+    row.innerHTML = '<div class="subtitle column">Прохождение:</div><div class="summary column"></div>';
+    const summaryEl = row.querySelector('.summary');
+    fillHltbSummaryEl(summaryEl, appid, data);
+    anchor.parentNode.insertBefore(row, anchor.nextSibling);
+  }
+
   let appPageInitDone = false;
+  let hltbInitDone = false;
   let cachedAppVoiceovers = null;
   async function initAppPage() {
     const appid = getAppIdFromUrl();
     if (!appid) return;
+
+    if (!hltbInitDone && findStoreMetaAnchor()) {
+      hltbInitDone = true;
+      initHltbStoreRow(appid);
+    }
 
     if (cachedAppVoiceovers) {
       markLanguageTable(cachedAppVoiceovers);

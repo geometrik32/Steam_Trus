@@ -10,6 +10,13 @@ from pydantic import BaseModel, Field
 
 from .db import get_conn, get_markup_percent, init_db, set_markup_percent, utc_now_iso
 from .services.cbr import convert_kzt_to_rub, get_kzt_to_rub_rate
+from .services.hltb import (
+    fetch_and_cache_hltb,
+    get_appids_needing_hltb,
+    get_hltb_cached,
+    get_hltb_cached_batch,
+    get_wishlist_appids,
+)
 from .services.http_client import make_client
 from .services.itad import get_kz_historical_low
 from .services.markets import search_all_markets
@@ -48,6 +55,7 @@ async def lifespan(_app: FastAPI):
     init_db()
     _schedule_cover_backfill()
     _schedule_steam_backfill()
+    _schedule_hltb_backfill(get_wishlist_appids())
     tasks = [
         asyncio.create_task(telegram_polling_loop()),
         asyncio.create_task(weekly_scheduler_loop()),
@@ -57,7 +65,7 @@ async def lifespan(_app: FastAPI):
     finally:
         for t in tasks:
             t.cancel()
-        for bg in (_lang_worker_task, _cover_backfill_task, _steam_backfill_task):
+        for bg in (_lang_worker_task, _cover_backfill_task, _steam_backfill_task, _hltb_worker_task):
             if bg and not bg.done():
                 bg.cancel()
                 tasks.append(bg)
@@ -107,6 +115,8 @@ _pending_lang_appids: set[int] = set()
 _lang_worker_task: asyncio.Task | None = None
 _cover_backfill_task: asyncio.Task | None = None
 _steam_backfill_task: asyncio.Task | None = None
+_pending_hltb_appids: set[int] = set()
+_hltb_worker_task: asyncio.Task | None = None
 
 
 def _schedule_cover_backfill() -> None:
@@ -119,6 +129,31 @@ def _schedule_steam_backfill() -> None:
     global _steam_backfill_task
     if _steam_backfill_task is None or _steam_backfill_task.done():
         _steam_backfill_task = asyncio.create_task(backfill_wishlist_current_steam())
+
+
+async def _run_hltb_scanner() -> None:
+    consecutive_errors = 0
+    while _pending_hltb_appids:
+        appid = _pending_hltb_appids.pop()
+        res = await fetch_and_cache_hltb(appid)
+        if res.get("error"):
+            consecutive_errors += 1
+            if consecutive_errors >= 5:
+                break
+            await asyncio.sleep(5.0)
+            continue
+        consecutive_errors = 0
+        await asyncio.sleep(0.6)
+
+
+def _schedule_hltb_backfill(appids: list[int]) -> int:
+    global _hltb_worker_task
+    needed = get_appids_needing_hltb(appids)
+    if needed:
+        _pending_hltb_appids.update(needed)
+        if _hltb_worker_task is None or _hltb_worker_task.done():
+            _hltb_worker_task = asyncio.create_task(_run_hltb_scanner())
+    return len(needed)
 
 
 async def _run_language_scanner() -> None:
@@ -448,6 +483,7 @@ async def trigger_news_check():
 @app.post("/api/tasks/check-wishlist")
 async def trigger_wishlist_check():
     res = await check_wishlist_records()
+    _schedule_hltb_backfill(get_wishlist_appids())
     if res.get("alerts"):
         await notify_wishlist_alerts(res["alerts"])
     return res
@@ -484,6 +520,27 @@ async def trigger_seed_stopgame(refresh: bool = False):
         5365, "Официальная (вне Steam)", check_missing_steam_audio=True, max_pages=65, refresh=refresh
     )
     return {"fan": fan, "official_missing_in_steam": off}
+
+
+@app.get("/api/hltb/{appid}")
+async def get_game_hltb(appid: int, fetch: bool = False):
+    if appid <= 0:
+        raise HTTPException(status_code=400, detail="Некорректный AppID")
+    if fetch:
+        return await fetch_and_cache_hltb(appid)
+    return get_hltb_cached(appid)
+
+
+@app.post("/api/library/hltb")
+async def get_library_hltb(payload: LibraryVoiceoversRequest):
+    unique_appids = sorted({int(a) for a in payload.appids if a > 0})
+    if not unique_appids:
+        return {"items": {}, "pending_count": 0}
+
+    cached = get_hltb_cached_batch(unique_appids)
+    items = {str(aid): info for aid, info in cached.items() if info.get("found")}
+    pending_count = _schedule_hltb_backfill(unique_appids)
+    return {"items": items, "pending_count": pending_count}
 
 
 @app.post("/api/library/voiceovers")

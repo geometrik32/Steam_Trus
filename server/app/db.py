@@ -135,6 +135,18 @@ def init_db() -> None:
                 itad_id TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS hltb_cache (
+                steam_appid INTEGER PRIMARY KEY,
+                hltb_id INTEGER,
+                title TEXT NOT NULL DEFAULT '',
+                main_story REAL,
+                main_extras REAL,
+                completionist REAL,
+                hltb_url TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'ok',
+                checked_at TEXT NOT NULL
+            );
             """
         )
 
